@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import io
+import time
 import zipfile
 from datetime import datetime, timezone
 from typing import Any
@@ -40,6 +41,26 @@ class DerivativesCollector:
     def close(self) -> None:
         self.client.close()
 
+    def _request_with_retry(
+        self,
+        method: str,
+        url: str,
+        max_retries: int = 6,
+        base_delay: float = 2.0,
+        **kwargs: Any,
+    ) -> httpx.Response:
+        for attempt in range(max_retries + 1):
+            resp = self.client.request(method, url, **kwargs)
+            if resp.status_code not in (429, 500, 502, 503, 504):
+                resp.raise_for_status()
+                return resp
+            if attempt == max_retries:
+                resp.raise_for_status()
+            retry_after = resp.headers.get("Retry-After")
+            wait_s = float(retry_after) if retry_after and retry_after.isdigit() else base_delay * (2**attempt)
+            time.sleep(min(wait_s, 60.0))
+        raise RuntimeError("Unreachable retry state")
+
     def fetch_binance_um_klines_month(self, symbol: str, interval: str, year_month: str) -> list[OHLCVBar]:
         url = f"https://data.binance.vision/data/futures/um/monthly/klines/{symbol}/{interval}/{symbol}-{interval}-{year_month}.zip"
         resp = self.client.get(url)
@@ -71,11 +92,11 @@ class DerivativesCollector:
         all_rows: list[dict[str, Any]] = []
         cursor = start_ms
         while cursor < end_ms:
-            resp = self.client.post(
+            resp = self._request_with_retry(
+                "POST",
                 "https://api.hyperliquid.xyz/info",
                 json={"type": "fundingHistory", "coin": coin, "startTime": cursor, "endTime": end_ms},
             )
-            resp.raise_for_status()
             batch = resp.json()
             if not batch:
                 break
@@ -84,30 +105,31 @@ class DerivativesCollector:
             if len(batch) < 500 or last_time >= end_ms or last_time < cursor:
                 break
             cursor = last_time + 1
+            time.sleep(0.35)
         return parse_hyperliquid_funding_json(all_rows, coin=coin)
 
     def fetch_hyperliquid_candles(
         self, coin: str, interval: str, start_ms: int, end_ms: int
     ) -> list[OHLCVBar]:
-        resp = self.client.post(
+        resp = self._request_with_retry(
+            "POST",
             "https://api.hyperliquid.xyz/info",
             json={
                 "type": "candleSnapshot",
                 "req": {"coin": coin, "interval": interval, "startTime": start_ms, "endTime": end_ms},
             },
         )
-        resp.raise_for_status()
         return parse_hyperliquid_candles_json(resp.json(), coin=coin)
 
     def fetch_hyperliquid_meta_and_ctxs(self) -> Any:
-        resp = self.client.post("https://api.hyperliquid.xyz/info", json={"type": "metaAndAssetCtxs"})
-        resp.raise_for_status()
+        resp = self._request_with_retry("POST", "https://api.hyperliquid.xyz/info", json={"type": "metaAndAssetCtxs"})
         return resp.json()
 
     def fetch_deribit_dvol(
         self, currency: str, start_ms: int, end_ms: int, resolution: str = "3600"
     ) -> list[DVOLBar]:
-        resp = self.client.get(
+        resp = self._request_with_retry(
+            "GET",
             "https://www.deribit.com/api/v2/public/get_volatility_index_data",
             params={
                 "currency": currency,
@@ -116,7 +138,6 @@ class DerivativesCollector:
                 "resolution": resolution,
             },
         )
-        resp.raise_for_status()
         res_ms = int(resolution) * 1000 if resolution.isdigit() else 86_400_000
         return parse_deribit_dvol_json(resp.json(), currency=currency, resolution_ms=res_ms)
 
