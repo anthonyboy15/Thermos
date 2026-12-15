@@ -1,0 +1,65 @@
+{
+  "verified_at_utc": "2026-12-15T14:35:18.042072+00:00",
+  "python_version": "3.12.3",
+  "packages": {
+    "polars": "2.2.0",
+    "duckdb": "2.0.1",
+    "numpy": "2.5.5",
+    "scipy": "1.18.1",
+    "onnxruntime": "1.32.0",
+    "tokenizers": "0.23.3",
+    "hyperliquid-python-sdk": "0.24.1",
+    "eth-account": "0.13.7",
+    "httpx": "0.29.0",
+    "websockets": "17.4",
+    "pydantic": "2.14.4",
+    "PyYAML": "6.0.5",
+    "structlog": "26.1.0",
+    "pytest": "9.2.0"
+  },
+  "huggingface": {
+    "ProsusAI/finbert": {
+      "architectures": [
+        "BertForSequenceClassification"
+      ],
+      "id2label": {
+        "0": "positive",
+        "1": "negative",
+        "2": "neutral"
+      }
+    }
+  },
+  "endpoints": {
+    "binance_vision": {
+      "metrics_2024_11_01_rows": 288,
+      "funding_2024_10_rows": 93,
+      "um_klines_2020_10_rows": 744,
+      "um_klines_2024_10_rows": 744,
+      "spot_usdcusdt_2025_10_rows": 744,
+      "spot_2025_first_ts_ms": 1759276800000
+    },
+    "deribit_dvol": {
+      "btc_rows": 25,
+      "eth_rows": 25
+    },
+    "hyperliquid_info": {
+      "sz_decimals": {
+        "BTC": 5,
+        "ETH": 4
+      },
+      "funding_1h_rows": 24,
+      "candles_4h_rows": 85
+    },
+    "gdelt_2_0": {
+      "gcs_url": "https://storage.googleapis.com/data.gdeltproject.org/gdeltv2/20261215143000.gkg.csv.zip",
+      "parsed_rows": 1153
+    },
+    "wikimedia_pageviews": {
+      "ethereum_rows": 5,
+      "first_available_ts_ms": 1730520000000
+    },
+    "forexfactory_calendar": {
+      "events_count": 131
+    }
+  }
+}

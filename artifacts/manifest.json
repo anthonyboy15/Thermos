@@ -1,0 +1,17 @@
+{
+  "schema_version": 1,
+  "project": "THERMOS",
+  "artifacts": {
+    "sensor_v1.onnx": {
+      "hf_model_id": "ProsusAI/finbert",
+      "weights_cutoff_date": "2019-12-31",
+      "sha256": null,
+      "exported_at_utc": null,
+      "status": "pending_colab_export"
+    },
+    "thermos_params_v1.json": {
+      "sha256": null,
+      "status": "pending_phase1_audit"
+    }
+  }
+}

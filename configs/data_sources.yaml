@@ -1,0 +1,48 @@
+# THERMOS Golden Data Stack ($0.00/mes) — Fuentes Verificadas Point-in-Time
+user_agent: "ThermosQuantResearch/0.1 (contact: research@thermos.local)"
+
+symbols:
+  hyperliquid: ["ETH", "BTC"]
+  binance_um: ["ETHUSDT", "BTCUSDT"]
+  binance_spot_peg: "USDCUSDT"
+  deribit_dvol: ["ETH", "BTC"]
+  wikimedia_articles:
+    ETH: "Ethereum"
+    BTC: "Bitcoin"
+
+endpoints:
+  binance_vision_base: "https://data.binance.vision"
+  binance_fapi_base: "https://fapi.binance.com"
+  bybit_v5_base: "https://api.bybit.com"
+  hyperliquid_info_url: "https://api.hyperliquid.xyz/info"
+  deribit_dvol_url: "https://www.deribit.com/api/v2/public/get_volatility_index_data"
+  gdelt_lastupdate_url: "http://data.gdeltproject.org/gdeltv2/lastupdate.txt"
+  # GCS HTTPS directo evita HTTP 404 por redirect :443 en data.gdeltproject.org
+  gdelt_gcs_base_url: "https://storage.googleapis.com/data.gdeltproject.org/gdeltv2"
+  wikimedia_pageviews_base: "https://wikimedia.org/api/rest_v1/metrics/pageviews/per-article/en.wikipedia/all-access/user"
+  fred_api_base: "https://api.stlouisfed.org/fred"
+  forexfactory_week_url: "https://nfs.faireconomy.media/ff_calendar_thisweek.json"
+
+pit_lags:
+  # Todo dato debe cumplir available_ts_ms <= decision_bar_close_ms
+  binance_metrics_lag_ms: 60000
+  binance_funding_lag_ms: 5000
+  hyperliquid_funding_lag_ms: 5000
+  deribit_dvol_lag_ms: 30000
+  gdelt_gkg_lag_ms: 120000
+  # Wikimedia consolida el día D en D+1 (~04:00 UTC)
+  wikimedia_next_day_utc_hour: 4
+  fred_daily_lag_hours: 24
+
+nlp_frozen_sensor:
+  # Ajuste 4: Cero entrenamiento supervisado post-2020; zero-shot estrictamente pre-2020
+  hf_model_id: "ProsusAI/finbert"
+  weights_cutoff_date: "2019-12-31"
+  labels:
+    0: "positive"
+    1: "negative"
+    2: "neutral"
+  onnx_artifact_path: "artifacts/sensor_v1.onnx"
+  max_tokens: 128
+  timeout_ms: 2000
+  fallback_score: 0.0

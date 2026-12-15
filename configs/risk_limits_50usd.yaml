@@ -1,0 +1,52 @@
+# THERMOS — Límites de Riesgo Hard-Coded para $50.00 USDC (Hyperliquid L1)
+venue: "hyperliquid_l1_perps"
+jurisdiction: "non_us_latam"
+collateral_asset: "USDC"
+symbols: ["ETH", "BTC"]
+
+sz_decimals:
+  BTC: 5
+  ETH: 4
+
+account:
+  initial_equity_usd: 50.00
+  # Tope duro: jamás operar con menos de $37.50 (-25% DD) para evitar barrera de cuantización
+  account_kill_switch_drawdown_pct: 0.250
+  min_equity_floor_usd: 37.50
+
+position_sizing:
+  risk_per_trade_pct: 0.015
+  stop_loss_min_pct: 0.020
+  stop_loss_max_pct: 0.045
+  exchange_min_notional_usd: 10.00
+  # Ajuste 1: Piso seguro > $10.00; si P_quant < $10.50 -> SKIP_TRADE
+  safe_min_notional_usd: 10.50
+  margin_mode: "isolated"
+  max_gross_leverage_normal: 1.00
+  max_gross_leverage_hard_cap: 1.50
+
+dvol_regime_adjustment:
+  # Ajuste 1: PROHIBIDO usar dvol_risk_multiplier < 1.0 (no reducir r a 0.5x)
+  # En DVOL > p90 se endurece el umbral de señal; si el nocional cae < $10.50 se omite
+  dvol_high_percentile: 0.90
+  dvol_risk_multiplier: 1.00
+  dvol_high_z_penalty: 0.50
+  min_edge_cost_multiple_normal: 2.50
+  min_edge_cost_multiple_high_dvol: 3.25
+
+execution_safety:
+  # Ajuste 2: PROHIBIDO scheduleCancel porque cancela órdenes trigger normalTpsl en L1
+  use_schedule_cancel: false
+  entry_mode: "alo_then_ioc"
+  entry_alo_timeout_sec: 45
+  max_ioc_chase_bps: 15.0
+  sl_ack_timeout_ms: 1500
+  preserve_reduce_only_on_reconnect: true
+
+circuit_breakers:
+  max_daily_loss_pct: 0.030
+  max_weekly_loss_pct: 0.060
+  max_hl_binance_basis_bps: 35.0
+  usdc_peg_min: 0.995
+  usdc_peg_max: 1.005
+  macro_blackout_minutes: 30

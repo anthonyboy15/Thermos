@@ -1,0 +1,67 @@
+# THERMOS-S1 — Configuración de Estrategia (Ajustes 3 y 4)
+strategy_id: "THERMOS-S1"
+decision_timeframe: "1h"
+holding_horizon_hours: [4, 72]
+target_monthly_trades: [8, 18]
+
+# Costos asumidos en validación Fase 1 (100% Taker conservador y estrés 2x)
+backtest_costs:
+  round_trip_taker_bps: 20.0
+  stress_2x_round_trip_bps: 40.0
+  hl_hourly_funding_split_start: "2024-01-01"
+  latency_stress_minutes: 15
+
+# Ajuste 4: Evaluar Long Reversal y Short Squeeze de forma totalmente separada (<= 4 params cada uno)
+s1_long:
+  enabled: true
+  oi_drop_z_thresh: -2.20
+  funding_z_thresh: -1.50
+  taker_ratio_recover_z_thresh: -0.50
+  holding_max_hours: 48
+  require_absorption_candle: true
+  max_active_waterfall_atr_mult: 2.80
+
+s1_short:
+  enabled: true
+  oi_drop_z_thresh: -2.20
+  funding_z_thresh: 1.50
+  taker_ratio_fade_z_thresh: 0.50
+  holding_max_hours: 48
+  require_absorption_candle: true
+  max_active_waterfall_atr_mult: 2.80
+
+# Ajuste 4: S2 desactivado por defecto en la auditoría base S1; se activa solo en ablación zero-shot pre-2020
+s2_ablation:
+  enabled: false
+  use_gdelt_v2tone: true
+  use_gdelt_gcam_anxiety: true
+  use_finbert_zeroshot: true
+  # Umbral de veto por atención retail extrema (Cookson et al. 2024 / Barber et al. 2022)
+  attention_euphoria_z_veto: 1.96
+  factual_shock_tone_veto: -2.50
+
+validation_gates:
+  phase1_backtest:
+    min_oos_sharpe_taker: 0.85
+    min_oos_sharpe_stress_2x: 0.50
+    min_oos_profit_factor: 1.35
+    max_oos_drawdown_pct: 0.20
+    min_dsr: 0.90
+    max_pbo: 0.15
+    min_oos_trades: 200
+    min_lag_stress_sharpe: 0.70
+  # Ajuste 3: Metas consistentes para Fases 2 y 3
+  phase2_paper:
+    duration_weeks_min: 4
+    duration_weeks_max: 6
+    min_trades: 15
+    target_trades_range: [15, 20]
+    require_replay_parity_diff: 0.0
+    require_zero_unprotected_positions: true
+  phase3_live_50usd:
+    min_trades: 40
+    target_trades_range: [40, 60]
+    max_implementation_shortfall_bps: 5.0
+    require_net_pnl_positive: true
+    require_dd_within_mc_band: true
+    require_zero_circuit_breaker_violations: true
