@@ -78,6 +78,8 @@ def compute_causal_derivatives_features(
         z_oi.alias("z_delta_oi"),
         z_fund.alias("z_funding"),
         z_taker.alias("z_taker_ratio"),
+        (pl.col("close") / pl.col("close").shift(168).over("symbol") - 1.0).fill_null(0.0).alias("mom_168h"),
+        (pl.col("close") / pl.col("close").shift(72).over("symbol") - 1.0).fill_null(0.0).alias("mom_72h"),
         (pl.col("close_pos_in_bar") >= 0.45).alias("absorption_long_ok"),
         (pl.col("close_pos_in_bar") <= 0.55).alias("absorption_short_ok"),
     ]

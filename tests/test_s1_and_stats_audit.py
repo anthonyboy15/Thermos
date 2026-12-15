@@ -11,7 +11,9 @@ import polars as pl
 import pytest
 
 from thermos.features.derivatives_flush import compute_causal_derivatives_features
-from thermos.validation.backtest_sim import run_causal_backtest
+from thermos.signals.candidates import evaluate_m1_long, evaluate_s1v2_panic_long
+from thermos.signals.gates import GateSnapshot
+from thermos.validation.backtest_sim import run_candidate_backtest, run_causal_backtest
 from thermos.validation.stats_audit import (
     append_trial_ledger,
     compute_cscv_pbo,
@@ -208,3 +210,22 @@ def test_colab_notebooks_valid_json_and_no_oanda() -> None:
         assert len(data["cells"]) >= 3
 
     assert not Path("src/thermos/execution/oanda_oms.py").exists()
+
+
+def test_m1_and_s1v2_candidate_signals_and_dvol_tightening() -> None:
+    gates = GateSnapshot()
+    # M1 normal pasa con mom_168h = +5.0%, pero con DVOL>p90 exige +6.0% (Ajuste 1)
+    m1_ok = evaluate_m1_long(0.050, 0.2, 0.5, 0.0065, dvol_high_regime=False, gates=gates)
+    m1_dvol = evaluate_m1_long(0.050, 0.2, 0.5, 0.0065, dvol_high_regime=True, gates=gates)
+    assert m1_ok.direction == 1
+    assert m1_dvol.direction == 0
+
+    # S1v2 no exige z_funding < -1.5 ni ATR_1h >= 100bps (usa escala sqrt(H)*ATR_1h)
+    s1v2_ok = evaluate_s1v2_panic_long(-2.0, -1.5, 62.0, True, 0.0065, dvol_high_regime=False, gates=gates)
+    assert s1v2_ok.direction == 1
+    assert s1v2_ok.reason == "S1V2_PANIC_REVERSAL"
+
+    # Verificar que run_candidate_backtest corre limpio sobre sintético
+    df = compute_causal_derivatives_features(_synthetic_hl_df(), z_window_bars=72, min_samples=24)
+    res_m1 = run_candidate_backtest(df, strategy="M1", mode="BOTH", round_trip_cost_bps=20.0)
+    assert res_m1.initial_equity_usd == 50.0
