@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "thermos"
-version = "0.1.0"
+version = "0.1.1"
 description = "THERMOS: Quantitative Sentiment & Positioning Trading Engine for Micro-Capital ($50 USDC on Hyperliquid L1)"
 readme = "README.md"
 requires-python = ">=3.11"

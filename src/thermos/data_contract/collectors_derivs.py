@@ -45,8 +45,8 @@ class DerivativesCollector:
         self,
         method: str,
         url: str,
-        max_retries: int = 6,
-        base_delay: float = 2.0,
+        max_retries: int = 8,
+        base_delay: float = 3.0,
         **kwargs: Any,
     ) -> httpx.Response:
         for attempt in range(max_retries + 1):
@@ -105,7 +105,7 @@ class DerivativesCollector:
             if len(batch) < 500 or last_time >= end_ms or last_time < cursor:
                 break
             cursor = last_time + 1
-            time.sleep(0.35)
+            time.sleep(0.6)
         return parse_hyperliquid_funding_json(all_rows, coin=coin)
 
     def fetch_hyperliquid_candles(
@@ -128,18 +128,34 @@ class DerivativesCollector:
     def fetch_deribit_dvol(
         self, currency: str, start_ms: int, end_ms: int, resolution: str = "3600"
     ) -> list[DVOLBar]:
-        resp = self._request_with_retry(
-            "GET",
-            "https://www.deribit.com/api/v2/public/get_volatility_index_data",
-            params={
-                "currency": currency,
-                "start_timestamp": start_ms,
-                "end_timestamp": end_ms,
-                "resolution": resolution,
-            },
-        )
+        """Pagina hacia atrás usando `continuation` (Deribit limita a 1,000 velas/req)."""
         res_ms = int(resolution) * 1000 if resolution.isdigit() else 86_400_000
-        return parse_deribit_dvol_json(resp.json(), currency=currency, resolution_ms=res_ms)
+        seen: dict[int, DVOLBar] = {}
+        cursor_end = end_ms
+        while cursor_end > start_ms:
+            resp = self._request_with_retry(
+                "GET",
+                "https://www.deribit.com/api/v2/public/get_volatility_index_data",
+                params={
+                    "currency": currency,
+                    "start_timestamp": start_ms,
+                    "end_timestamp": cursor_end,
+                    "resolution": resolution,
+                },
+            )
+            payload = resp.json()
+            result = payload.get("result", {})
+            batch = parse_deribit_dvol_json(payload, currency=currency, resolution_ms=res_ms)
+            if not batch:
+                break
+            for bar in batch:
+                seen[bar.event_ts_ms] = bar
+            cont = result.get("continuation")
+            if cont is None or int(cont) >= cursor_end or int(cont) < start_ms:
+                break
+            cursor_end = int(cont)
+            time.sleep(0.15)
+        return [seen[k] for k in sorted(seen)]
 
 
 def utc_ms(year: int, month: int, day: int, hour: int = 0) -> int:
