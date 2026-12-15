@@ -37,6 +37,9 @@ colab = [
     "numba>=0.60,<1.0",
     "statsmodels>=0.14,<1.0",
     "scikit-learn>=1.5,<2.0",
+    "lightgbm>=4.5,<5.0",
+    "gymnasium>=1.0,<2.0",
+    "stable-baselines3>=2.4,<3.0",
     "google-cloud-bigquery>=3.25",
 ]
 

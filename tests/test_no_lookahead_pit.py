@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import numpy as np
 import polars as pl
 import pytest
 
@@ -105,3 +106,48 @@ def test_wikimedia_next_day_availability_and_sanitizer() -> None:
     assert "<ASSET>" in masked
     assert "<PRICE>" in masked
     assert "<DATE>" in masked
+
+
+def test_quant_factors_zero_lookahead() -> None:
+    from thermos.features.quant_factors import QUANT_FEATURE_COLS, build_daily_quant_panel
+
+    n_hours = 24 * 70
+    t0 = 1704067200000
+    rows = []
+    for sym, base in [("BTCUSDT", 50000.0), ("ETHUSDT", 2500.0)]:
+        for i in range(n_hours):
+            ts = t0 + (i + 1) * 3_600_000 - 1
+            px = base * (1.0 + 0.0002 * i + 0.02 * (i % 7 - 3) / 10.0)
+            rows.append(
+                {
+                    "symbol": sym,
+                    "open_ts_ms": t0 + i * 3_600_000,
+                    "close_ts_ms": ts,
+                    "open": px,
+                    "high": px * 1.01,
+                    "low": px * 0.99,
+                    "close": px,
+                    "volume": 1000.0 + i,
+                    "sum_open_interest": 100_000.0 + 10.0 * i,
+                    "sum_taker_ls_vol_ratio": 1.0 + 0.05 * ((i % 5) - 2),
+                    "dvol_close": 55.0 + (i % 10),
+                    "usdc_usdt_price": 1.0,
+                    "funding_interval_hours": 1,
+                    "funding_rate": 0.00005,
+                }
+            )
+    df_orig = pl.DataFrame(rows)
+    # Perturbar drásticamente los últimos 10 días (futuro)
+    cutoff_ms = t0 + 24 * 60 * 3_600_000
+    df_pert = df_orig.with_columns(
+        pl.when(pl.col("close_ts_ms") > cutoff_ms).then(pl.col("close") * 3.0).otherwise(pl.col("close")).alias("close")
+    )
+
+    p_orig = build_daily_quant_panel(df_orig).filter(pl.col("close_ts_ms") <= cutoff_ms).sort(["symbol", "day_id"])
+    p_pert = build_daily_quant_panel(df_pert).filter(pl.col("close_ts_ms") <= cutoff_ms).sort(["symbol", "day_id"])
+
+    assert p_orig.height == p_pert.height
+    for col in QUANT_FEATURE_COLS:
+        a = p_orig[col].fill_null(0.0).to_numpy()
+        b = p_pert[col].fill_null(0.0).to_numpy()
+        assert np.allclose(a, b, atol=1e-12), f"Fuga temporal detectada en factor {col}"

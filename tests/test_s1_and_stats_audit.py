@@ -203,7 +203,7 @@ def test_dsr_pearson_kurtosis_pbo_and_ledger(tmp_path: Path) -> None:
 
 def test_colab_notebooks_valid_json_and_no_oanda() -> None:
     nbs = sorted(glob.glob("colab/*.ipynb"))
-    assert len(nbs) == 4
+    assert len(nbs) == 5
     for path in nbs:
         data = json.loads(Path(path).read_text(encoding="utf-8"))
         assert data["nbformat"] == 4
