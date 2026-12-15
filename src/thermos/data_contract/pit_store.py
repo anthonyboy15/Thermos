@@ -29,16 +29,19 @@ def pit_asof_join(
             raise ValueError("feature_events contiene filas con available_ts_ms < event_ts_ms")
 
     sort_keys = [by_col, bar_ts_col] if by_col else [bar_ts_col]
-    feat_sort_keys = [by_col, avail_ts_col] if by_col else [avail_ts_col]
-
-    left = decision_bars.sort(sort_keys)
+    tmp_avail_col = "__pit_right_available_ts_ms"
     select_cols = ([by_col] if by_col else []) + [avail_ts_col, *feature_cols]
-    right = feature_events.select(select_cols).sort(feat_sort_keys)
+    right = (
+        feature_events.select(select_cols)
+        .rename({avail_ts_col: tmp_avail_col})
+        .sort([by_col, tmp_avail_col] if by_col else [tmp_avail_col])
+    )
+    left = decision_bars.sort(sort_keys)
 
     joined = left.join_asof(
         right,
         left_on=bar_ts_col,
-        right_on=avail_ts_col,
+        right_on=tmp_avail_col,
         by=by_col,
         strategy="backward",
         tolerance=max_staleness_ms,
@@ -46,13 +49,12 @@ def pit_asof_join(
     )
 
     # Aserción dura anti-lookahead: jamás debe existir un registro unido del futuro
-    if avail_ts_col in joined.columns:
-        leaked = joined.filter(
-            pl.col(avail_ts_col).is_not_null() & (pl.col(avail_ts_col) > pl.col(bar_ts_col))
-        )
-        if leaked.height > 0:
-            raise AssertionError(f"Fuga temporal detectada en {leaked.height} filas")
-    return joined
+    leaked = joined.filter(
+        pl.col(tmp_avail_col).is_not_null() & (pl.col(tmp_avail_col) > pl.col(bar_ts_col))
+    )
+    if leaked.height > 0:
+        raise AssertionError(f"Fuga temporal detectada en {leaked.height} filas")
+    return joined.drop(tmp_avail_col)
 
 
 class PITStore:

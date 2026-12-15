@@ -63,6 +63,15 @@ def test_pit_asof_join_blocks_future_features() -> None:
     assert tones[1] == pytest.approx(-1.5)
     assert tones[2] == pytest.approx(2.0)
 
+    # Encadenar múltiples joins cuando left ya tiene `available_ts_ms` no debe lanzar DuplicateError
+    bars_with_avail = bars.with_columns(pl.col("close_ts_ms").alias("available_ts_ms"))
+    events2 = pl.DataFrame(
+        {"symbol": ["ETH"], "event_ts_ms": [1200], "available_ts_ms": [1800], "dvol": [55.0]}
+    )
+    chained = pit_asof_join(bars_with_avail, events, feature_cols=["tone"])
+    chained = pit_asof_join(chained, events2, feature_cols=["dvol"])
+    assert chained["dvol"].to_list() == [None, 55.0, 55.0]
+
 
 def test_gdelt_gkg_parser_and_gcs_rewrite() -> None:
     assert rewrite_gdelt_to_gcs("http://data.gdeltproject.org/gdeltv2/20261215143000.gkg.csv.zip") == (
