@@ -214,13 +214,18 @@ class QuantileCriticEnsemble(nn.Module):
             ]
         )
 
-    def forward(
-        self, market_win: torch.Tensor, port_state: torch.Tensor, action: torch.Tensor
-    ) -> torch.Tensor:
-        enc = self.encoder(market_win, port_state)
+    def encode(self, market_win: torch.Tensor, port_state: torch.Tensor) -> torch.Tensor:
+        return self.encoder(market_win, port_state)
+
+    def forward_from_enc(self, enc: torch.Tensor, action: torch.Tensor) -> torch.Tensor:
         x = torch.cat([enc, action.to(enc.dtype)], dim=-1)
         qs = [head(x).float() for head in self.critics]
         return torch.stack(qs, dim=1)  # [B, M, K]
+
+    def forward(
+        self, market_win: torch.Tensor, port_state: torch.Tensor, action: torch.Tensor
+    ) -> torch.Tensor:
+        return self.forward_from_enc(self.encode(market_win, port_state), action)
 
 
 def quantile_huber_loss(

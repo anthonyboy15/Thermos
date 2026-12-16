@@ -131,12 +131,12 @@ def train_single_seed_fold(
     out_dir: Path,
     device: torch.device,
     total_steps: int = 1_500_000,
-    num_envs: int = 512,
+    num_envs: int = 1024,
     lookback: int = 24,
-    batch_size: int = 512,
+    batch_size: int = 256,
     buffer_capacity: int = 300_000,
-    updates_per_rollout: int = 32,
-    eval_every: int = 50_000,
+    updates_per_rollout: int = 8,
+    eval_every: int = 100_000,
     warmup_steps: int = 10_000,
     lr: float = 3e-4,
     gamma: float = 0.995,
@@ -269,8 +269,11 @@ def train_single_seed_fold(
                     )
 
                 with torch.amp.autocast("cuda", dtype=torch.bfloat16, enabled=use_amp):
-                    pred_q = critic(b_cwin, b_cport, b_act)
+                    enc_c = critic.encode(b_cwin, b_cport)
+                    pred_q = critic.forward_from_enc(enc_c, b_act)
                 c_loss = quantile_huber_loss(pred_q, target_q, taus, kappa=1.0)
+                if not torch.isfinite(c_loss):
+                    raise RuntimeError("Non-finite loss detected in critic")
 
                 critic_opt.zero_grad(set_to_none=True)
                 c_loss.backward()
@@ -278,15 +281,17 @@ def train_single_seed_fold(
                 critic_opt.step()
                 last_c_loss = float(c_loss.item())
 
-                # Update Actor + Alpha
+                # Update Actor + Alpha (reutilizando enc_c.detach() para ahorrar una pasada de TCN+MHA)
                 for p in critic.parameters():
                     p.requires_grad_(False)
                 with torch.amp.autocast("cuda", dtype=torch.bfloat16, enabled=use_amp):
                     pi_act, pi_logp = actor(b_cwin, b_cport, deterministic=False)
-                    q_pi = critic(b_cwin, b_cport, pi_act)
+                    q_pi = critic.forward_from_enc(enc_c.detach(), pi_act)
                 q_cvar = compute_risk_averse_q(q_pi, cvar_alpha=0.20, mean_weight=0.60)
                 alpha_cur = log_alpha.exp().detach()
                 a_loss = (alpha_cur * pi_logp - q_cvar).mean()
+                if not torch.isfinite(a_loss):
+                    raise RuntimeError("Non-finite loss detected in actor")
 
                 actor_opt.zero_grad(set_to_none=True)
                 a_loss.backward()
@@ -552,11 +557,11 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--total-steps", type=int, default=1_500_000)
     p.add_argument("--seeds", type=int, nargs="+", default=[11, 22, 33])
     p.add_argument("--folds", type=int, nargs="+", default=[1, 2, 3])
-    p.add_argument("--num-envs", type=int, default=512)
-    p.add_argument("--batch-size", type=int, default=512)
+    p.add_argument("--num-envs", type=int, default=1024)
+    p.add_argument("--batch-size", type=int, default=256)
     p.add_argument("--buffer-capacity", type=int, default=300_000)
-    p.add_argument("--updates-per-rollout", type=int, default=32)
-    p.add_argument("--eval-every", type=int, default=50_000)
+    p.add_argument("--updates-per-rollout", type=int, default=8)
+    p.add_argument("--eval-every", type=int, default=100_000)
     p.add_argument("--warmup-steps", type=int, default=10_000)
     p.add_argument("--device", type=str, default="auto")
     p.add_argument("--smoke-test", action="store_true")
