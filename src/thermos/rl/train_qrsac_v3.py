@@ -75,11 +75,11 @@ def train_single_seed_fold_v3(
     tau_polyak: float = 0.005,
     n_quantiles: int = 32,
     n_critics: int = 4,
-    deadband: float = 0.12,
+    deadband: float = 0.08,
     max_long: float = 2.0,
     max_short: float = 0.75,
     max_leverage: float = 2.5,
-    min_val_rebalances: int = 15,
+    min_val_rebalances: int = 10,
 ) -> Path:
     """Entrena un agente QR-SAC v3 compacto con guarda de actividad en Validación."""
     _set_seed(seed + fold.fold_id * 100)
@@ -133,8 +133,8 @@ def train_single_seed_fold_v3(
     actor_opt = torch.optim.AdamW(actor.parameters(), lr=lr, weight_decay=1e-3)
     critic_opt = torch.optim.AdamW(critic.parameters(), lr=lr, weight_decay=1e-3)
 
-    target_entropy = -3.0
-    log_alpha = torch.tensor(math.log(0.05), device=device, dtype=torch.float32, requires_grad=True)
+    target_entropy = -15.0
+    log_alpha = torch.tensor(math.log(0.005), device=device, dtype=torch.float32, requires_grad=True)
     alpha_opt = torch.optim.Adam([log_alpha], lr=lr)
 
     taus = (torch.arange(n_quantiles, device=device, dtype=torch.float32) + 0.5) / n_quantiles
@@ -268,7 +268,7 @@ def train_single_seed_fold_v3(
                 alpha_loss.backward()
                 alpha_opt.step()
                 with torch.no_grad():
-                    log_alpha.clamp_(math.log(1e-4), math.log(0.15))
+                    log_alpha.clamp_(math.log(1e-4), math.log(0.02))
 
                 with torch.no_grad():
                     for pt, p in zip(critic_target.parameters(), critic.parameters()):
@@ -385,7 +385,7 @@ def evaluate_stitched_oos_v3(
     ckpt_map: dict[int, list[Path]],
     device: torch.device,
     decision_stride: int = 6,
-    deadband: float = 0.12,
+    deadband: float = 0.08,
     max_long: float = 2.0,
     max_short: float = 0.75,
     max_leverage: float = 2.5,
@@ -484,7 +484,7 @@ def evaluate_stitched_oos_v3(
             w_mean = w_stack.mean(dim=0)
             if len(_actors) > 1:
                 w_std = w_stack.std(dim=0, unbiased=False).mean(dim=-1, keepdim=True)
-                consensus = torch.clamp(1.0 - w_std / 0.5, min=0.2, max=1.0)
+                consensus = torch.clamp(1.0 - w_std / 0.8, min=0.35, max=1.0)
             else:
                 consensus = torch.ones((w_mean.shape[0], 1), device=w_mean.device)
             c_critic = torch.stack(cs, dim=0).mean(dim=0).unsqueeze(-1)
@@ -640,11 +640,11 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--updates-per-rollout", type=int, default=8)
     p.add_argument("--eval-every", type=int, default=50_000)
     p.add_argument("--warmup-steps", type=int, default=15_360)
-    p.add_argument("--deadband", type=float, default=0.12)
+    p.add_argument("--deadband", type=float, default=0.08)
     p.add_argument("--max-long", type=float, default=2.0)
     p.add_argument("--max-short", type=float, default=0.75)
     p.add_argument("--max-leverage", type=float, default=2.5)
-    p.add_argument("--min-val-rebalances", type=int, default=15)
+    p.add_argument("--min-val-rebalances", type=int, default=10)
     p.add_argument("--lgbm-estimators", type=int, default=120)
     p.add_argument("--device", type=str, default="auto")
     p.add_argument("--smoke-test", action="store_true")

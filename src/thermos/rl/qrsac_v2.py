@@ -277,7 +277,7 @@ def compute_certainty_scale(
     cvar_alpha: float = 0.20,
     mean_weight: float = 0.60,
 ) -> torch.Tensor:
-    """Escala de certidumbre c in {0} U [0.25, 1] vía ventaja sobre Cash y acuerdo entre críticos."""
+    """Escala de certidumbre c in {0} U [0.35, 1] vía ventaja sobre Cash y acuerdo entre críticos."""
     q = q_act.float()
     cvar_k = max(1, int(cvar_alpha * q.shape[-1]))
     q_sorted, _ = torch.sort(q, dim=-1)
@@ -293,5 +293,5 @@ def compute_certainty_scale(
 
     disagreement = val_act_m.std(dim=-1, unbiased=False) if val_act_m.shape[1] > 1 else torch.zeros_like(advantage)
     agreement = torch.exp(-disagreement / 2.0)
-    raw_cert = torch.clamp(torch.sigmoid(advantage) * agreement, min=0.25, max=1.0)
+    raw_cert = torch.clamp(torch.sigmoid(advantage + 0.5) * agreement, min=0.35, max=1.0)
     return torch.where(advantage > -0.15, raw_cert, torch.zeros_like(raw_cert))
