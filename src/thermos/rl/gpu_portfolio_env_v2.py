@@ -132,7 +132,7 @@ class GPUPortfolioEnvV2:
             ep_len = torch.randint(self.min_ep_len, self.max_ep_len + 1, (self.B,), device=self.device)
             new_end = torch.clamp(new_t + ep_len, max=self.max_end)
             new_t = torch.minimum(new_t, torch.clamp(new_end - 1, min=self.min_start))
-            new_c_rt = torch.empty(self.B, device=self.device).uniform_(0.0025, 0.0050)
+            new_c_rt = torch.empty(self.B, device=self.device).uniform_(0.0015, 0.0030)
 
             # 50% flat (100% cash), 50% posiciones iniciales Long/Short aleatorias
             rand_w = torch.empty((self.B, self.N), device=self.device).uniform_(-0.7, 0.7)

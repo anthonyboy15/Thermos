@@ -37,7 +37,8 @@ def test_qrsac_v3_compact_and_asymmetric_bounds() -> None:
     assert (w_target >= -0.75 - 1e-5).all()
     assert (w_target <= 2.0 + 1e-5).all()
     assert (torch.abs(w_target).sum(dim=-1) <= 2.5 + 1e-5).all()
-    assert a_sq.shape == (10, 4)
+    assert a_sq.shape == (10, 8)
+    assert torch.allclose(a_sq[:, :7].sum(dim=-1), torch.ones(10), atol=1e-5)
     assert torch.isfinite(log_prob).all()
 
     enc = critic.encode(win, port)

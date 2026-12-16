@@ -78,7 +78,7 @@ class CompactCrossAssetEncoder(nn.Module):
 
 
 class AsymmetricLeverageActor(nn.Module):
-    """Actor compacto con apalancamiento asimétrico flexible [-max_short, +max_long]."""
+    """Actor 7-Way Simplex [Cash, L_1..3, S_1..3] x Apalancamiento Flexible [-max_short, +max_long]."""
 
     def __init__(
         self,
@@ -93,7 +93,8 @@ class AsymmetricLeverageActor(nn.Module):
     ) -> None:
         super().__init__()
         self.n_assets = n_assets
-        self.act_dim = n_assets + 1
+        self.act_dim = 2 * n_assets + 1  # [u_L1..3, u_S1..3, u_lev]
+        self.crit_act_dim = 2 * n_assets + 2  # [p_cash, p_L1..3, p_S1..3, g]
         self.max_long = float(max_long)
         self.max_short = float(max_short)
         self.max_leverage = float(max_leverage)
@@ -117,10 +118,11 @@ class AsymmetricLeverageActor(nn.Module):
         nn.init.zeros_(self.mu_head.bias)
         self.log_std_head = nn.Linear(hidden_dim, self.act_dim)
 
-    def _map_squashed_to_weights(self, d: torch.Tensor, g: torch.Tensor) -> torch.Tensor:
-        lev = g * self.max_leverage
-        norm = torch.clamp(torch.abs(d).sum(dim=-1, keepdim=True), min=0.5)
-        w_raw = (d / norm) * lev
+    def _map_simplex_to_weights(self, probs: torch.Tensor, g: torch.Tensor) -> torch.Tensor:
+        p_long = probs[:, 1 : 1 + self.n_assets]
+        p_short = probs[:, 1 + self.n_assets :]
+        lev_flex = 0.50 + max(self.max_leverage - 0.50, 0.0) * g
+        w_raw = (p_long - p_short) * lev_flex
         return clip_asymmetric_weights(
             w_raw,
             max_long=self.max_long,
@@ -143,21 +145,22 @@ class AsymmetricLeverageActor(nn.Module):
             dist = torch.distributions.Normal(mu, std)
             u = dist.rsample()
 
-        u_dir = u[:, : self.n_assets]
-        u_lev = u[:, self.n_assets :]
-        d = torch.tanh(u_dir)
+        u_ls = u[:, : 2 * self.n_assets]
+        u_lev = u[:, 2 * self.n_assets :]
+        logits = torch.cat([torch.zeros_like(u_ls[:, :1]), u_ls], dim=-1)
+        probs = F.softmax(logits, dim=-1)
         g = torch.sigmoid(u_lev)
-        a_squashed = torch.cat([d, g], dim=-1)
-        w_target = self._map_squashed_to_weights(d, g)
+        a_squashed = torch.cat([probs, g], dim=-1)
+        w_target = self._map_simplex_to_weights(probs, g)
 
         if deterministic:
             log_prob = torch.zeros(w_target.shape[0], device=w_target.device, dtype=torch.float32)
         else:
             dist = torch.distributions.Normal(mu, std)
             log_p_u = dist.log_prob(u).sum(dim=-1)
-            log_det_tanh = (2.0 * (math.log(2.0) - u_dir - F.softplus(-2.0 * u_dir))).sum(dim=-1)
+            log_det_simplex = torch.log(torch.clamp(probs, min=1e-7)).sum(dim=-1)
             log_det_sig = torch.log(torch.clamp(g * (1.0 - g), min=1e-6)).sum(dim=-1)
-            log_prob = log_p_u - log_det_tanh - log_det_sig
+            log_prob = log_p_u - log_det_simplex - log_det_sig
 
         return w_target, a_squashed, log_prob
 
@@ -191,7 +194,7 @@ class CompactBatchedCriticEnsemble(nn.Module):
             d_model=d_model,
             dropout=dropout,
         )
-        in_dim = self.encoder.out_dim + (n_assets + 1)
+        in_dim = self.encoder.out_dim + (2 * n_assets + 2)
         self.fc1 = BatchedLinear(n_critics, in_dim, hidden_dim)
         self.ln1 = BatchedLayerNorm(n_critics, hidden_dim)
         self.fc2 = BatchedLinear(n_critics, hidden_dim, hidden_dim)
@@ -215,3 +218,10 @@ class CompactBatchedCriticEnsemble(nn.Module):
     ) -> torch.Tensor:
         enc = self.encode(market_win, port_state)
         return self.forward_from_enc(enc, a_squashed)
+
+
+def make_cash_action(a_squashed: torch.Tensor) -> torch.Tensor:
+    """Construye la acción canónica 100% USDC Cash [p_cash=1.0, p_L=0, p_S=0, g=0]."""
+    cash = torch.zeros_like(a_squashed)
+    cash[:, 0] = 1.0
+    return cash
