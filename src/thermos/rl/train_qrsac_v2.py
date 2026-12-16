@@ -7,7 +7,10 @@ import copy
 import json
 import math
 import time
+import warnings
 from datetime import datetime, timezone
+
+warnings.filterwarnings("ignore", category=UserWarning)
 from pathlib import Path
 from typing import Any
 
@@ -127,7 +130,7 @@ def train_single_seed_fold_v2(
     tau_polyak: float = 0.005,
     n_quantiles: int = 32,
     n_critics: int = 4,
-    deadband: float = 0.12,
+    deadband: float = 0.10,
     max_leverage: float = 3.0,
     max_asset_weight: float = 2.0,
     aux_weight: float = 0.25,
@@ -208,6 +211,7 @@ def train_single_seed_fold_v2(
     purge_aux_cut = max(fold.train_end_idx - 19, 1)
 
     obs_win, obs_port = env.reset_all()
+    sticky_u = torch.randn((num_envs, n_assets + 1), device=device) * 1.2
     steps_done = 0
     next_eval = eval_every
     best_score = -1e9
@@ -227,9 +231,10 @@ def train_single_seed_fold_v2(
         actor.eval()
         with torch.no_grad():
             if steps_done < warmup_steps:
-                u_rand = torch.randn((num_envs, n_assets + 1), device=device) * 1.2
-                d = torch.tanh(u_rand[:, :n_assets])
-                g = torch.sigmoid(u_rand[:, n_assets:])
+                resample_mask = torch.rand((num_envs, 1), device=device) < (1.0 / 12.0)
+                sticky_u = torch.where(resample_mask, torch.randn_like(sticky_u) * 1.2, sticky_u)
+                d = torch.tanh(sticky_u[:, :n_assets])
+                g = torch.sigmoid(sticky_u[:, n_assets:])
                 a_sq = torch.cat([d, g], dim=-1)
                 norm = torch.clamp(torch.abs(d).sum(dim=-1, keepdim=True), min=1.0)
                 w_target = torch.clamp((d / norm) * (g * max_leverage), -max_asset_weight, max_asset_weight)
@@ -337,7 +342,8 @@ def train_single_seed_fold_v2(
             def _val_fn(win: torch.Tensor, port: torch.Tensor) -> torch.Tensor:
                 w_raw, a_sq = raw_actor.act_deterministic(win, port)
                 q_v = raw_critic(win, port, a_sq)
-                c_scale = compute_certainty_scale(q_v).unsqueeze(-1)
+                q_cash = raw_critic(win, port, torch.zeros_like(a_sq))
+                c_scale = compute_certainty_scale(q_v, q_cash).unsqueeze(-1)
                 return w_raw * c_scale
 
             val_res = run_deterministic_eval_v2(
@@ -428,7 +434,7 @@ def evaluate_stitched_oos_v2(
     ckpt_map: dict[int, list[Path]],
     device: torch.device,
     lookback: int = 24,
-    deadband: float = 0.12,
+    deadband: float = 0.10,
     max_leverage: float = 3.0,
     max_asset_weight: float = 2.0,
     lgbm_estimators: int = 120,
@@ -511,8 +517,9 @@ def evaluate_stitched_oos_v2(
             for a, c in zip(_actors, _critics):
                 w_s, a_sq = a.act_deterministic(win, port)
                 q_s = c(win, port, a_sq)
+                q_cash_s = c(win, port, torch.zeros_like(a_sq))
                 ws.append(w_s)
-                cs.append(compute_certainty_scale(q_s))
+                cs.append(compute_certainty_scale(q_s, q_cash_s))
             w_stack = torch.stack(ws, dim=0)  # [S, B, N]
             w_mean = w_stack.mean(dim=0)
             if len(_actors) > 1:
@@ -629,7 +636,7 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--updates-per-rollout", type=int, default=8)
     p.add_argument("--eval-every", type=int, default=100_000)
     p.add_argument("--warmup-steps", type=int, default=10_240)
-    p.add_argument("--deadband", type=float, default=0.12)
+    p.add_argument("--deadband", type=float, default=0.10)
     p.add_argument("--max-leverage", type=float, default=3.0)
     p.add_argument("--lgbm-estimators", type=int, default=120)
     p.add_argument("--compile", action="store_true")

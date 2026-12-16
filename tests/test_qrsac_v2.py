@@ -150,9 +150,10 @@ def test_qrsac_v2_batched_critic_and_aux_loss_finite() -> None:
     q_pred = critic.forward_from_enc(enc, a_sq.detach())
     assert q_pred.shape == (10, 4, 32)
 
-    cert = compute_certainty_scale(q_pred)
+    q_cash = critic.forward_from_enc(enc, torch.zeros_like(a_sq))
+    cert = compute_certainty_scale(q_pred, q_cash)
     assert cert.shape == (10,)
-    assert ((cert > 0.0) & (cert < 1.0)).all()
+    assert ((cert >= 0.0) & (cert <= 1.0)).all()
 
     taus = (torch.arange(32, dtype=torch.float32) + 0.5) / 32.0
     c_loss = quantile_huber_loss(q_pred, torch.randn((10, 32)), taus) + 0.25 * F.smooth_l1_loss(

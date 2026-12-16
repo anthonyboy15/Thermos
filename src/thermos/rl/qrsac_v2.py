@@ -271,14 +271,26 @@ class BatchedQuantileCriticEnsemble(nn.Module):
 
 
 def compute_certainty_scale(
-    quantiles: torch.Tensor, cvar_alpha: float = 0.20, mean_weight: float = 0.60
+    q_act: torch.Tensor,
+    q_cash: torch.Tensor | None = None,
+    cvar_alpha: float = 0.20,
+    mean_weight: float = 0.60,
 ) -> torch.Tensor:
-    """Escala de certidumbre epistémica c in (0, 1) vía SNR CVaR entre los M críticos."""
-    q = quantiles.float()
+    """Escala de certidumbre c in {0} U [0.25, 1] vía ventaja sobre Cash y acuerdo entre críticos."""
+    q = q_act.float()
     cvar_k = max(1, int(cvar_alpha * q.shape[-1]))
     q_sorted, _ = torch.sort(q, dim=-1)
-    val_m = mean_weight * q.mean(dim=-1) + (1.0 - mean_weight) * q_sorted[..., :cvar_k].mean(dim=-1)  # [B, M]
-    mean_v = val_m.mean(dim=-1)
-    std_v = val_m.std(dim=-1, unbiased=False) if val_m.shape[1] > 1 else torch.zeros_like(mean_v)
-    snr = mean_v / (std_v + 0.5)
-    return torch.sigmoid(1.5 * snr)
+    val_act_m = mean_weight * q.mean(dim=-1) + (1.0 - mean_weight) * q_sorted[..., :cvar_k].mean(dim=-1)  # [B, M]
+
+    if q_cash is not None:
+        qc = q_cash.float()
+        qc_sorted, _ = torch.sort(qc, dim=-1)
+        val_cash_m = mean_weight * qc.mean(dim=-1) + (1.0 - mean_weight) * qc_sorted[..., :cvar_k].mean(dim=-1)
+        advantage = (val_act_m - val_cash_m).mean(dim=-1)
+    else:
+        advantage = val_act_m.mean(dim=-1)
+
+    disagreement = val_act_m.std(dim=-1, unbiased=False) if val_act_m.shape[1] > 1 else torch.zeros_like(advantage)
+    agreement = torch.exp(-disagreement / 2.0)
+    raw_cert = torch.clamp(torch.sigmoid(advantage) * agreement, min=0.25, max=1.0)
+    return torch.where(advantage > -0.15, raw_cert, torch.zeros_like(raw_cert))
