@@ -117,20 +117,21 @@ def train_single_seed_fold_v2(
     scaler_iqr: np.ndarray,
     out_dir: Path,
     device: torch.device,
-    total_steps: int = 500_000,
+    total_steps: int = 300_000,
     num_envs: int = 1024,
     lookback: int = 24,
+    decision_stride: int = 6,
     batch_size: int = 512,
     buffer_capacity: int = 300_000,
-    updates_per_rollout: int = 16,
-    eval_every: int = 100_000,
-    warmup_steps: int = 20_480,
+    updates_per_rollout: int = 8,
+    eval_every: int = 50_000,
+    warmup_steps: int = 15_360,
     lr: float = 3e-4,
-    gamma: float = 0.995,
+    gamma: float = 0.95,
     tau_polyak: float = 0.005,
     n_quantiles: int = 32,
     n_critics: int = 4,
-    deadband: float = 0.08,
+    deadband: float = 0.15,
     max_leverage: float = 3.0,
     max_asset_weight: float = 2.0,
     aux_weight: float = 0.25,
@@ -156,6 +157,7 @@ def train_single_seed_fold_v2(
         exec_fund=fund_train,
         num_envs=num_envs,
         lookback=lookback,
+        decision_stride=decision_stride,
         c_rt=0.0020,
         deadband=deadband,
         max_leverage=max_leverage,
@@ -190,8 +192,8 @@ def train_single_seed_fold_v2(
         except Exception as exc:
             print(f"[WARN] torch.compile fallback a eager: {exc}", flush=True)
 
-    actor_opt = torch.optim.AdamW(actor.parameters(), lr=lr, weight_decay=1e-4)
-    critic_opt = torch.optim.AdamW(critic.parameters(), lr=lr, weight_decay=1e-4)
+    actor_opt = torch.optim.AdamW(actor.parameters(), lr=lr, weight_decay=1e-3)
+    critic_opt = torch.optim.AdamW(critic.parameters(), lr=lr, weight_decay=1e-3)
 
     target_entropy = -2.0
     log_alpha = torch.tensor(math.log(0.02), device=device, dtype=torch.float32, requires_grad=True)
@@ -231,7 +233,7 @@ def train_single_seed_fold_v2(
         actor.eval()
         with torch.no_grad():
             if steps_done < warmup_steps:
-                resample_mask = torch.rand((num_envs, 1), device=device) < (1.0 / 12.0)
+                resample_mask = torch.rand((num_envs, 1), device=device) < (1.0 / 3.0)
                 half = num_envs // 2
                 u_rand = torch.randn((num_envs, n_assets + 1), device=device) * 1.2
                 # Mitad guiada por prior LightGBM causal (RLPD warmup con trayectorias reales Long/Short)
@@ -367,6 +369,7 @@ def train_single_seed_fold_v2(
                 c_rt=0.0020,
                 lag_bars=0,
                 deadband=deadband,
+                decision_stride=decision_stride,
                 max_leverage=max_leverage,
                 max_asset_weight=max_asset_weight,
                 lookback=lookback,
@@ -445,7 +448,8 @@ def evaluate_stitched_oos_v2(
     ckpt_map: dict[int, list[Path]],
     device: torch.device,
     lookback: int = 24,
-    deadband: float = 0.08,
+    decision_stride: int = 6,
+    deadband: float = 0.15,
     max_leverage: float = 3.0,
     max_asset_weight: float = 2.0,
     lgbm_estimators: int = 120,
@@ -564,6 +568,7 @@ def evaluate_stitched_oos_v2(
                 c_rt=sc_cfg["c_rt"],
                 lag_bars=sc_cfg["lag"],
                 deadband=deadband,
+                decision_stride=decision_stride,
                 max_leverage=max_leverage,
                 max_asset_weight=max_asset_weight,
                 min_notional_weight=sc_cfg["min_w"],
@@ -597,6 +602,7 @@ def evaluate_stitched_oos_v2(
             c_rt=0.0020,
             lag_bars=0,
             deadband=0.03,
+            decision_stride=1,
             max_leverage=1.0,
             max_asset_weight=1.0,
             lookback=lookback,
@@ -638,16 +644,17 @@ def parse_args() -> argparse.Namespace:
     p = argparse.ArgumentParser(description="THERMOS QR-SAC v2 Walk-Forward GPU Trainer")
     p.add_argument("--data", type=str, default="data/processed/panel_4h_v2_tensors_2021_2026.npz")
     p.add_argument("--out-dir", type=str, default="artifacts/qrsac_v2_run1")
-    p.add_argument("--total-steps", type=int, default=500_000)
+    p.add_argument("--total-steps", type=int, default=300_000)
     p.add_argument("--seeds", type=int, nargs="+", default=[11, 22, 33])
     p.add_argument("--folds", type=int, nargs="+", default=[1, 2, 3])
     p.add_argument("--num-envs", type=int, default=1024)
+    p.add_argument("--decision-stride", type=int, default=6)
     p.add_argument("--batch-size", type=int, default=512)
     p.add_argument("--buffer-capacity", type=int, default=300_000)
-    p.add_argument("--updates-per-rollout", type=int, default=16)
-    p.add_argument("--eval-every", type=int, default=100_000)
-    p.add_argument("--warmup-steps", type=int, default=20_480)
-    p.add_argument("--deadband", type=float, default=0.08)
+    p.add_argument("--updates-per-rollout", type=int, default=8)
+    p.add_argument("--eval-every", type=int, default=50_000)
+    p.add_argument("--warmup-steps", type=int, default=15_360)
+    p.add_argument("--deadband", type=float, default=0.15)
     p.add_argument("--max-leverage", type=float, default=3.0)
     p.add_argument("--lgbm-estimators", type=int, default=120)
     p.add_argument("--compile", action="store_true")
@@ -664,12 +671,13 @@ def main() -> None:
         torch.backends.cudnn.allow_tf32 = True
 
     if args.smoke_test:
-        args.total_steps = 4096
+        args.total_steps = 2048
         args.num_envs = 16
+        args.decision_stride = 2
         args.batch_size = 32
         args.buffer_capacity = 4096
         args.updates_per_rollout = 2
-        args.eval_every = 2048
+        args.eval_every = 1024
         args.warmup_steps = 128
         args.seeds = [0]
         args.folds = [3]
@@ -696,7 +704,7 @@ def main() -> None:
     print(
         f"=== THERMOS QR-SAC v2 | device={device} | folds={[f.fold_id for f in selected_folds]} "
         f"| seeds={args.seeds} | steps/run={args.total_steps:,} | num_envs={args.num_envs} "
-        f"| max_lev={args.max_leverage} | deadband={args.deadband} | compile={args.compile} ===",
+        f"| stride={args.decision_stride} | max_lev={args.max_leverage} | deadband={args.deadband} | compile={args.compile} ===",
         flush=True,
     )
 
@@ -726,6 +734,7 @@ def main() -> None:
                 device=device,
                 total_steps=args.total_steps,
                 num_envs=args.num_envs,
+                decision_stride=args.decision_stride,
                 batch_size=args.batch_size,
                 buffer_capacity=args.buffer_capacity,
                 updates_per_rollout=args.updates_per_rollout,
@@ -747,6 +756,7 @@ def main() -> None:
         timestamps_ms=timestamps_ms,
         ckpt_map=ckpt_map,
         device=device,
+        decision_stride=args.decision_stride,
         deadband=args.deadband,
         max_leverage=args.max_leverage,
         lgbm_estimators=args.lgbm_estimators,

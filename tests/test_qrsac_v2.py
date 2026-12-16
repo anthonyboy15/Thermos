@@ -100,6 +100,7 @@ def test_env_v2_long_short_funding_leverage_and_liquidation() -> None:
         exec_fund=exec_fund,
         num_envs=1,
         lookback=24,
+        decision_stride=1,
         c_rt=0.0020,
         deadband=0.12,
         max_leverage=3.0,
@@ -128,6 +129,24 @@ def test_env_v2_long_short_funding_leverage_and_liquidation() -> None:
     assert bool(done_liq.item())
     assert float(info_liq["terminated"].item()) == 1.0
     assert float(rew_liq.item()) < -20.0
+
+    # Verificar decision_stride=6 compuesto sin NaNs
+    env6 = GPUPortfolioEnvV2(
+        features=features,
+        exec_ret=exec_ret,
+        exec_fund=exec_fund,
+        num_envs=4,
+        lookback=24,
+        decision_stride=6,
+        train_mode=True,
+        min_ep_len=12,
+        max_ep_len=20,
+        device="cpu",
+    )
+    env6.reset_all()
+    _, _, rew6, _, info6 = env6.step(torch.tensor([[0.5, 0.5, 0.0]]).expand(4, -1))
+    assert torch.isfinite(rew6).all()
+    assert torch.isfinite(info6["port_net"]).all()
 
 
 def test_qrsac_v2_batched_critic_and_aux_loss_finite() -> None:

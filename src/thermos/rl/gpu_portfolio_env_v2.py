@@ -47,17 +47,18 @@ class GPUPortfolioEnvV2:
         features: torch.Tensor,
         exec_ret: torch.Tensor,
         exec_fund: torch.Tensor,
-        num_envs: int = 2048,
+        num_envs: int = 1024,
         lookback: int = 24,
+        decision_stride: int = 6,
         c_rt: float = 0.0020,
-        deadband: float = 0.12,
+        deadband: float = 0.15,
         max_leverage: float = 3.0,
         max_asset_weight: float = 2.0,
         train_mode: bool = True,
         min_ep_len: int = 360,
         max_ep_len: int = 1080,
-        feat_noise_std: float = 0.03,
-        feat_dropout_p: float = 0.05,
+        feat_noise_std: float = 0.05,
+        feat_dropout_p: float = 0.10,
         device: torch.device | str = "cpu",
     ) -> None:
         self.device = torch.device(device)
@@ -68,6 +69,7 @@ class GPUPortfolioEnvV2:
         self.T, self.N, self.F = self.features.shape
         self.B = int(num_envs)
         self.L = int(lookback)
+        self.decision_stride = max(1, int(decision_stride))
         self.port_dim = self.N + 5  # [w_1..w_N, gross_lev, net_exp, current_dd, log_eq, vol_regime]
         self.c_rt_default = float(c_rt)
         self.train_mode = bool(train_mode)
@@ -130,7 +132,7 @@ class GPUPortfolioEnvV2:
             ep_len = torch.randint(self.min_ep_len, self.max_ep_len + 1, (self.B,), device=self.device)
             new_end = torch.clamp(new_t + ep_len, max=self.max_end)
             new_t = torch.minimum(new_t, torch.clamp(new_end - 1, min=self.min_start))
-            new_c_rt = torch.empty(self.B, device=self.device).uniform_(0.0015, 0.0035)
+            new_c_rt = torch.empty(self.B, device=self.device).uniform_(0.0025, 0.0050)
 
             # 50% flat (100% cash), 50% posiciones iniciales Long/Short aleatorias
             rand_w = torch.empty((self.B, self.N), device=self.device).uniform_(-0.7, 0.7)
@@ -201,46 +203,57 @@ class GPUPortfolioEnvV2:
         # Histéresis alta: si sum(|w_target - w_prev|) < deadband, no rebalancear
         traded_l1_raw = torch.abs(w_t - self.w_prev).sum(dim=-1)
         apply_rebal = (traded_l1_raw >= self.deadband).unsqueeze(-1)
-        w_exec = torch.where(apply_rebal, w_t, self.w_prev)
+        w_curr = torch.where(apply_rebal, w_t, self.w_prev)
 
-        traded_l1 = torch.abs(w_exec - self.w_prev).sum(dim=-1)
+        traded_l1 = torch.abs(w_curr - self.w_prev).sum(dim=-1)
         fee = (0.5 * self.c_rt_ep) * traded_l1
 
-        # Long paga f>0, Short cobra f>0; Short gana si r<0
-        r_bar = self.exec_ret[self.t_idx]
-        f_bar = self.exec_fund[self.t_idx]
-        net_asset_ret = r_bar - f_bar
-        port_gross = (w_exec * net_asset_ret).sum(dim=-1)
-        port_net = torch.clamp(port_gross - fee, min=-0.95)
-        log_ret = torch.log1p(port_net)
+        eq_curr = self.equity.clone()
+        terminated = torch.zeros(self.B, device=self.device, dtype=torch.bool)
+        for k in range(self.decision_stride):
+            bar_t = torch.clamp(self.t_idx + k, max=self.T - 1)
+            if k == 0:
+                active_bar = ~terminated
+            else:
+                active_bar = ((self.t_idx + k) < self.ep_end) & ((self.t_idx + k) < self.max_end) & (~terminated)
 
-        new_equity = self.equity * (1.0 + port_net)
+            r_bar = self.exec_ret[bar_t]
+            f_bar = self.exec_fund[bar_t]
+            net_asset_ret = r_bar - f_bar
+            bar_gross = (w_curr * net_asset_ret).sum(dim=-1)
+            bar_net = torch.clamp(bar_gross - (fee if k == 0 else 0.0), min=-0.95)
+
+            bar_mult = torch.where(active_bar, 1.0 + bar_net, torch.ones_like(bar_net))
+            eq_curr = eq_curr * bar_mult
+            terminated = terminated | (eq_curr <= 0.15)
+
+            w_step_drift = (
+                w_curr
+                * torch.clamp(1.0 + net_asset_ret, min=0.05)
+                / torch.clamp(1.0 + bar_net, min=0.10).unsqueeze(-1)
+            )
+            w_step_drift = torch.clamp(w_step_drift, min=-self.max_leverage * 1.2, max=self.max_leverage * 1.2)
+            w_curr = torch.where(active_bar.unsqueeze(-1), w_step_drift, w_curr)
+
+        port_net = torch.clamp(eq_curr / torch.clamp(self.equity, min=1e-6) - 1.0, min=-0.95)
+        new_equity = eq_curr
         new_peak = torch.maximum(self.peak_equity, new_equity)
         new_dd = torch.clamp(1.0 - new_equity / torch.clamp(new_peak, min=1e-6), min=0.0)
         dd_excess_delta = torch.clamp(new_dd - torch.clamp(self.current_dd, min=0.15), min=0.0)
-        tail_loss = torch.clamp(-port_net - 0.03, min=0.0)
+        tail_loss = torch.clamp(-port_net - 0.05, min=0.0)
 
-        terminated = new_equity <= 0.15
-        reward = 300.0 * (
+        reward = 100.0 * (
             port_net
             - 0.15 * dd_excess_delta
             - 0.5 * (tail_loss ** 2)
         ) - torch.where(terminated, 20.0, 0.0)
 
-        # Deriva natural exacta de pesos firmados bajo futuros
-        w_drifted = (
-            w_exec
-            * torch.clamp(1.0 + net_asset_ret, min=0.05)
-            / torch.clamp(1.0 + port_net, min=0.10).unsqueeze(-1)
-        )
-        w_drifted = torch.clamp(w_drifted, min=-self.max_leverage * 1.2, max=self.max_leverage * 1.2)
-
         curr_t = self.t_idx.clone()
         curr_port = self.get_port_state()
-        next_t_trans = torch.clamp(self.t_idx + 1, max=self.T - 1)
+        next_t_trans = torch.clamp(self.t_idx + self.decision_stride, max=self.T - 1)
 
         self.t_idx = next_t_trans
-        self.w_prev = w_drifted
+        self.w_prev = w_curr
         self.equity = new_equity
         self.peak_equity = new_peak
         self.current_dd = new_dd
@@ -275,7 +288,8 @@ def run_deterministic_eval_v2(
     end_idx: int,
     c_rt: float = 0.0020,
     lag_bars: int = 0,
-    deadband: float = 0.08,
+    deadband: float = 0.15,
+    decision_stride: int = 6,
     max_leverage: float = 3.0,
     max_asset_weight: float = 2.0,
     min_notional_weight: float = 0.0,
@@ -312,35 +326,38 @@ def run_deterministic_eval_v2(
     long_pnl_contrib = 0.0
     short_pnl_contrib = 0.0
 
+    stride = max(1, int(decision_stride))
     for t in range(eff_start, eff_end):
-        obs_t = t - lag_bars
-        idx = torch.tensor([obs_t], device=device, dtype=torch.long).unsqueeze(-1) - offsets.unsqueeze(0)
-        win = features[idx]
-        gross_lev = float(torch.abs(w_prev).sum().item())
-        net_exp = float(w_prev.sum().item())
-        port_state = torch.cat(
-            [
-                w_prev,
-                torch.tensor(
-                    [[gross_lev, net_exp, current_dd, math.log(max(equity, 1e-4)), float(vol_regime[obs_t])]],
-                    device=device,
-                    dtype=torch.float32,
-                ),
-            ],
-            dim=-1,
-        )
+        if (t - eff_start) % stride == 0:
+            obs_t = t - lag_bars
+            idx = torch.tensor([obs_t], device=device, dtype=torch.long).unsqueeze(-1) - offsets.unsqueeze(0)
+            win = features[idx]
+            gross_lev = float(torch.abs(w_prev).sum().item())
+            net_exp = float(w_prev.sum().item())
+            port_state = torch.cat(
+                [
+                    w_prev,
+                    torch.tensor(
+                        [[gross_lev, net_exp, current_dd, math.log(max(equity, 1e-4)), float(vol_regime[obs_t])]],
+                        device=device,
+                        dtype=torch.float32,
+                    ),
+                ],
+                dim=-1,
+            )
 
-        w_target = clip_signed_weights(actor_fn(win, port_state).float(), max_leverage, max_asset_weight)
-        if min_notional_weight > 0.0:
-            # Simular piso real de $10.50 USDC en cuenta de $50 (ajustado por equity actual si > $0)
-            eq_usd = max(equity * initial_equity, 1.0)
-            eff_min_w = max(min_notional_weight, 10.50 / eq_usd) if min_notional_weight >= 0.20 else min_notional_weight
-            w_target = torch.where(torch.abs(w_target) >= eff_min_w, w_target, torch.zeros_like(w_target))
+            w_target = clip_signed_weights(actor_fn(win, port_state).float(), max_leverage, max_asset_weight)
+            if min_notional_weight > 0.0:
+                eq_usd = max(equity * initial_equity, 1.0)
+                eff_min_w = max(min_notional_weight, 10.50 / eq_usd) if min_notional_weight >= 0.20 else min_notional_weight
+                w_target = torch.where(torch.abs(w_target) >= eff_min_w, w_target, torch.zeros_like(w_target))
 
-        traded_raw = float(torch.abs(w_target - w_prev).sum().item())
-        if traded_raw >= deadband:
-            w_exec = w_target
-            rebalance_count += 1
+            traded_raw = float(torch.abs(w_target - w_prev).sum().item())
+            if traded_raw >= deadband:
+                w_exec = w_target
+                rebalance_count += 1
+            else:
+                w_exec = w_prev
         else:
             w_exec = w_prev
 

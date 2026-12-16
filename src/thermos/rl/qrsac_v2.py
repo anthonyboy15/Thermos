@@ -22,7 +22,7 @@ class MarketAttentionEncoderV2(nn.Module):
         lookback: int = 24,
         d_model: int = 96,
         n_heads: int = 4,
-        dropout: float = 0.05,
+        dropout: float = 0.10,
     ) -> None:
         super().__init__()
         self.n_assets = n_assets
@@ -98,7 +98,7 @@ class SignedLeverageActor(nn.Module):
         hidden_dim: int = 384,
         max_leverage: float = 3.0,
         max_asset_weight: float = 2.0,
-        dropout: float = 0.05,
+        dropout: float = 0.10,
     ) -> None:
         super().__init__()
         self.n_assets = n_assets
@@ -226,7 +226,7 @@ class BatchedQuantileCriticEnsemble(nn.Module):
         hidden_dim: int = 384,
         n_critics: int = 4,
         n_quantiles: int = 32,
-        dropout: float = 0.05,
+        dropout: float = 0.10,
     ) -> None:
         super().__init__()
         self.n_critics = n_critics
