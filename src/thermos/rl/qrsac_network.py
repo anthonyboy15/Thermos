@@ -367,3 +367,26 @@ class GPURingReplayBuffer:
             self.next_port[idx],
             self.done[idx],
         )
+
+    @torch.no_grad()
+    def sample_with_t(
+        self,
+        batch_size: int,
+        features: torch.Tensor,
+        offsets: torch.Tensor,
+    ) -> tuple[torch.Tensor, ...]:
+        idx = torch.randint(0, self.size, (batch_size,), device=self.device)
+        ct = self.curr_t[idx].long()
+        nt = self.next_t[idx].long()
+        c_win = features[ct.unsqueeze(-1) - offsets.unsqueeze(0)]
+        n_win = features[nt.unsqueeze(-1) - offsets.unsqueeze(0)]
+        return (
+            ct,
+            c_win,
+            self.curr_port[idx],
+            self.action[idx],
+            self.reward[idx],
+            n_win,
+            self.next_port[idx],
+            self.done[idx],
+        )

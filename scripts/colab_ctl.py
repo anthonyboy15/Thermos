@@ -87,6 +87,38 @@ def cmd_delete(runtime: str) -> None:
     print(json.dumps(res, indent=2))
 
 
+def cmd_create(accelerator: str = "L4", shape: str = "SHAPE_STANDARD", variant: str = "VARIANT_GPU") -> None:
+    import uuid
+    res = _call_tool(
+        "create_runtime",
+        {
+            "requestId": str(uuid.uuid4()),
+            "runtime": {"runtimeSpec": {"variant": variant, "accelerator": accelerator, "shape": shape}},
+        },
+    )
+    print(json.dumps(res, indent=2))
+
+
+def cmd_upload(runtime: str, local_path: str, remote_path: str) -> None:
+    import base64
+    info = _call_tool("get_runtime", {"name": runtime})
+    conn = info["connectionInfo"]
+    rel = remote_path.lstrip("/")
+    url = f"{conn['url'].rstrip('/')}/api/contents/{rel}"
+    raw = Path(local_path).read_bytes()
+    payload = json.dumps({"type": "file", "format": "base64", "content": base64.b64encode(raw).decode("ascii")}).encode(
+        "utf-8"
+    )
+    req = urllib.request.Request(
+        url,
+        data=payload,
+        method="PUT",
+        headers={"X-Colab-Runtime-Proxy-Token": conn["token"], "Content-Type": "application/json"},
+    )
+    with urllib.request.urlopen(req, timeout=120) as resp:
+        print(f"Uploaded {len(raw):,} bytes -> {rel} (HTTP {resp.status})")
+
+
 def cmd_download(runtime: str, remote_path: str, local_path: str) -> None:
     info = _call_tool("get_runtime", {"name": runtime})
     conn = info["connectionInfo"]
@@ -107,6 +139,11 @@ def main() -> None:
 
     sub.add_parser("list")
 
+    pc = sub.add_parser("create")
+    pc.add_argument("--accelerator", default="L4")
+    pc.add_argument("--shape", default="SHAPE_STANDARD")
+    pc.add_argument("--variant", default="VARIANT_GPU")
+
     pg = sub.add_parser("get")
     pg.add_argument("runtime")
 
@@ -117,6 +154,11 @@ def main() -> None:
     pd = sub.add_parser("delete")
     pd.add_argument("runtime")
 
+    pu = sub.add_parser("upload")
+    pu.add_argument("runtime")
+    pu.add_argument("local_path")
+    pu.add_argument("remote_path")
+
     pdl = sub.add_parser("download")
     pdl.add_argument("runtime")
     pdl.add_argument("remote_path")
@@ -125,12 +167,16 @@ def main() -> None:
     args = p.parse_args()
     if args.cmd == "list":
         cmd_list()
+    elif args.cmd == "create":
+        cmd_create(args.accelerator, args.shape, args.variant)
     elif args.cmd == "get":
         cmd_get(args.runtime)
     elif args.cmd == "exec":
         cmd_exec(args.runtime, args.code)
     elif args.cmd == "delete":
         cmd_delete(args.runtime)
+    elif args.cmd == "upload":
+        cmd_upload(args.runtime, args.local_path, args.remote_path)
     elif args.cmd == "download":
         cmd_download(args.runtime, args.remote_path, args.local_path)
 
