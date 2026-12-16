@@ -22,15 +22,14 @@ from tqdm import tqdm
 from thermos.rl.gpu_portfolio_env_v2 import GPUPortfolioEnvV2, run_deterministic_eval_v2
 from thermos.rl.qrsac_network import (
     GPURingReplayBuffer,
-    compute_risk_averse_q,
     quantile_huber_loss,
 )
-from thermos.rl.qrsac_v2 import compute_certainty_scale
 from thermos.rl.qrsac_v3 import (
     META_BASE_FEATURE_NAMES,
     AsymmetricLeverageActor,
     CompactBatchedCriticEnsemble,
     clip_asymmetric_weights,
+    compute_tqc_certainty_scale,
     make_cash_action,
 )
 from thermos.rl.train_qrsac_v2 import compute_causal_lgbm_priors
@@ -133,8 +132,8 @@ def train_single_seed_fold_v3(
     actor_opt = torch.optim.AdamW(actor.parameters(), lr=lr, weight_decay=1e-3)
     critic_opt = torch.optim.AdamW(critic.parameters(), lr=lr, weight_decay=1e-3)
 
-    target_entropy = -15.0
-    log_alpha = torch.tensor(math.log(0.005), device=device, dtype=torch.float32, requires_grad=True)
+    target_entropy = -float(n_assets)
+    log_alpha = torch.tensor(math.log(0.1), device=device, dtype=torch.float32, requires_grad=True)
     alpha_opt = torch.optim.Adam([log_alpha], lr=lr)
 
     taus = (torch.arange(n_quantiles, device=device, dtype=torch.float32) + 0.5) / n_quantiles
@@ -172,22 +171,16 @@ def train_single_seed_fold_v3(
             if steps_done < warmup_steps:
                 resample_mask = torch.rand((num_envs, 1), device=device) < (1.0 / 3.0)
                 half = num_envs // 2
-                u_rand = torch.randn((num_envs, actor.act_dim), device=device) * 1.2
+                u_rand = torch.randn((num_envs, n_assets), device=device) * 1.0
                 if num_envs >= 2:
                     prior_sig = obs_win[half:, -1, :, -1]  # lgbm_pred_18b normalizado
-                    u_long_p = torch.clamp(prior_sig * 1.5, -2.5, 2.5) + torch.randn_like(prior_sig) * 0.4
-                    u_short_p = torch.clamp(-prior_sig * 1.5, -2.5, 2.5) + torch.randn_like(prior_sig) * 0.4
-                    u_lev_p = torch.randn((num_envs - half, 1), device=device) * 0.7
-                    u_cand = torch.cat([u_rand[:half], torch.cat([u_long_p, u_short_p, u_lev_p], dim=-1)], dim=0)
+                    u_prior = torch.clamp(prior_sig * 0.8, -1.8, 1.8) + torch.randn_like(prior_sig) * 0.4
+                    u_cand = torch.cat([u_rand[:half], u_prior], dim=0)
                 else:
                     u_cand = u_rand
                 sticky_u = torch.where(resample_mask, u_cand, sticky_u)
-                u_ls = sticky_u[:, : 2 * n_assets]
-                u_lev = sticky_u[:, 2 * n_assets :]
-                probs = F.softmax(torch.cat([torch.zeros_like(u_ls[:, :1]), u_ls], dim=-1), dim=-1)
-                g = torch.sigmoid(u_lev)
-                a_sq = torch.cat([probs, g], dim=-1)
-                w_target = actor._map_simplex_to_weights(probs, g)
+                a_sq = torch.tanh(sticky_u)
+                w_target = actor._map_tanh_to_weights(a_sq)
             else:
                 with torch.amp.autocast("cuda", dtype=torch.bfloat16, enabled=use_amp):
                     w_target, a_sq, _ = actor(obs_win, obs_port, deterministic=False)
@@ -219,15 +212,13 @@ def train_single_seed_fold_v3(
                     with torch.amp.autocast("cuda", dtype=torch.bfloat16, enabled=use_amp):
                         _, next_asq, next_logp = actor(b_nwin, b_nport, deterministic=False)
                         next_q_all = critic_target(b_nwin, b_nport, next_asq)
-                    q_sorted, _ = torch.sort(next_q_all.float(), dim=-1)
-                    q_means = q_sorted.mean(dim=-1)
-                    _, worst_idx = torch.topk(q_means, k=min(2, n_critics), dim=-1, largest=False)
-                    gather_idx = worst_idx.unsqueeze(-1).expand(-1, -1, n_quantiles)
-                    next_q_min = torch.gather(q_sorted, 1, gather_idx).mean(dim=1)
+                    q_flat, _ = torch.sort(next_q_all.float().reshape(batch_size, -1), dim=-1)
+                    n_drop = max(2, int(0.0625 * q_flat.shape[-1]))
+                    next_q_tqc = q_flat[:, :-n_drop]
 
                     alpha = log_alpha.exp().detach()
                     target_q = b_rew.unsqueeze(-1) + (1.0 - b_done.unsqueeze(-1)) * gamma * (
-                        next_q_min - alpha * next_logp.unsqueeze(-1)
+                        next_q_tqc - alpha * next_logp.unsqueeze(-1)
                     )
 
                 with torch.amp.autocast("cuda", dtype=torch.bfloat16, enabled=use_amp):
@@ -248,9 +239,9 @@ def train_single_seed_fold_v3(
                 with torch.amp.autocast("cuda", dtype=torch.bfloat16, enabled=use_amp):
                     _, pi_asq, pi_logp = actor(b_cwin, b_cport, deterministic=False)
                     q_pi = critic.forward_from_enc(enc_c.detach(), pi_asq)
-                q_cvar = compute_risk_averse_q(q_pi, cvar_alpha=0.20, mean_weight=0.80)
+                q_actor = q_pi.float().mean(dim=(1, 2))
                 alpha_cur = log_alpha.exp().detach()
-                a_loss = (alpha_cur * pi_logp - q_cvar).mean()
+                a_loss = (alpha_cur * pi_logp - q_actor).mean()
                 if not torch.isfinite(a_loss):
                     raise RuntimeError("Non-finite loss detected in actor v3")
 
@@ -268,7 +259,7 @@ def train_single_seed_fold_v3(
                 alpha_loss.backward()
                 alpha_opt.step()
                 with torch.no_grad():
-                    log_alpha.clamp_(math.log(1e-4), math.log(0.02))
+                    log_alpha.clamp_(math.log(1e-4), math.log(0.5))
 
                 with torch.no_grad():
                     for pt, p in zip(critic_target.parameters(), critic.parameters()):
@@ -282,7 +273,7 @@ def train_single_seed_fold_v3(
                 w_raw, a_sq = actor.act_deterministic(win, port)
                 q_v = critic(win, port, a_sq)
                 q_cash = critic(win, port, make_cash_action(a_sq))
-                c_scale = compute_certainty_scale(q_v, q_cash).unsqueeze(-1)
+                c_scale = compute_tqc_certainty_scale(q_v, q_cash).unsqueeze(-1)
                 return clip_asymmetric_weights(
                     w_raw * c_scale,
                     max_long=max_long,
@@ -479,7 +470,7 @@ def evaluate_stitched_oos_v3(
                 q_s = c(win, port, a_sq)
                 q_cash_s = c(win, port, make_cash_action(a_sq))
                 ws.append(w_s)
-                cs.append(compute_certainty_scale(q_s, q_cash_s))
+                cs.append(compute_tqc_certainty_scale(q_s, q_cash_s))
             w_stack = torch.stack(ws, dim=0)
             w_mean = w_stack.mean(dim=0)
             if len(_actors) > 1:

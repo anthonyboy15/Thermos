@@ -78,7 +78,7 @@ class CompactCrossAssetEncoder(nn.Module):
 
 
 class AsymmetricLeverageActor(nn.Module):
-    """Actor 7-Way Simplex [Cash, L_1..3, S_1..3] x Apalancamiento Flexible [-max_short, +max_long]."""
+    """Actor continuo Tanh-Squashed Asimétrico 3D [-max_short, +max_long] con límite bruto <= max_leverage."""
 
     def __init__(
         self,
@@ -93,8 +93,8 @@ class AsymmetricLeverageActor(nn.Module):
     ) -> None:
         super().__init__()
         self.n_assets = n_assets
-        self.act_dim = 2 * n_assets + 1  # [u_L1..3, u_S1..3, u_lev]
-        self.crit_act_dim = 2 * n_assets + 2  # [p_cash, p_L1..3, p_S1..3, g]
+        self.act_dim = n_assets
+        self.crit_act_dim = n_assets
         self.max_long = float(max_long)
         self.max_short = float(max_short)
         self.max_leverage = float(max_leverage)
@@ -118,11 +118,8 @@ class AsymmetricLeverageActor(nn.Module):
         nn.init.zeros_(self.mu_head.bias)
         self.log_std_head = nn.Linear(hidden_dim, self.act_dim)
 
-    def _map_simplex_to_weights(self, probs: torch.Tensor, g: torch.Tensor) -> torch.Tensor:
-        p_long = probs[:, 1 : 1 + self.n_assets]
-        p_short = probs[:, 1 + self.n_assets :]
-        lev_flex = 0.50 + max(self.max_leverage - 0.50, 0.0) * g
-        w_raw = (p_long - p_short) * lev_flex
+    def _map_tanh_to_weights(self, a_squashed: torch.Tensor) -> torch.Tensor:
+        w_raw = torch.where(a_squashed >= 0.0, a_squashed * self.max_long, a_squashed * self.max_short)
         return clip_asymmetric_weights(
             w_raw,
             max_long=self.max_long,
@@ -135,8 +132,8 @@ class AsymmetricLeverageActor(nn.Module):
     ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
         feat = self.encoder(market_win, port_state)
         h = self.trunk(feat)
-        mu = torch.clamp(self.mu_head(h).float(), -6.0, 6.0)
-        log_std = torch.clamp(self.log_std_head(h).float(), -5.0, 1.0)
+        mu = torch.clamp(self.mu_head(h).float(), -4.0, 4.0)
+        log_std = torch.clamp(self.log_std_head(h).float(), -4.0, 0.5)
         std = torch.exp(log_std)
 
         if deterministic:
@@ -145,22 +142,16 @@ class AsymmetricLeverageActor(nn.Module):
             dist = torch.distributions.Normal(mu, std)
             u = dist.rsample()
 
-        u_ls = u[:, : 2 * self.n_assets]
-        u_lev = u[:, 2 * self.n_assets :]
-        logits = torch.cat([torch.zeros_like(u_ls[:, :1]), u_ls], dim=-1)
-        probs = F.softmax(logits, dim=-1)
-        g = torch.sigmoid(u_lev)
-        a_squashed = torch.cat([probs, g], dim=-1)
-        w_target = self._map_simplex_to_weights(probs, g)
+        a_squashed = torch.tanh(u)
+        w_target = self._map_tanh_to_weights(a_squashed)
 
         if deterministic:
             log_prob = torch.zeros(w_target.shape[0], device=w_target.device, dtype=torch.float32)
         else:
             dist = torch.distributions.Normal(mu, std)
-            log_p_u = dist.log_prob(u).sum(dim=-1)
-            log_det_simplex = torch.log(torch.clamp(probs, min=1e-7)).sum(dim=-1)
-            log_det_sig = torch.log(torch.clamp(g * (1.0 - g), min=1e-6)).sum(dim=-1)
-            log_prob = log_p_u - log_det_simplex - log_det_sig
+            log_prob = (
+                dist.log_prob(u) - torch.log(torch.clamp(1.0 - a_squashed * a_squashed, min=1e-6))
+            ).sum(dim=-1)
 
         return w_target, a_squashed, log_prob
 
@@ -194,7 +185,7 @@ class CompactBatchedCriticEnsemble(nn.Module):
             d_model=d_model,
             dropout=dropout,
         )
-        in_dim = self.encoder.out_dim + (2 * n_assets + 2)
+        in_dim = self.encoder.out_dim + n_assets
         self.fc1 = BatchedLinear(n_critics, in_dim, hidden_dim)
         self.ln1 = BatchedLayerNorm(n_critics, hidden_dim)
         self.fc2 = BatchedLinear(n_critics, hidden_dim, hidden_dim)
@@ -221,7 +212,16 @@ class CompactBatchedCriticEnsemble(nn.Module):
 
 
 def make_cash_action(a_squashed: torch.Tensor) -> torch.Tensor:
-    """Construye la acción canónica 100% USDC Cash [p_cash=1.0, p_L=0, p_S=0, g=0]."""
-    cash = torch.zeros_like(a_squashed)
-    cash[:, 0] = 1.0
-    return cash
+    """Construye la acción canónica 100% USDC Cash (vector cero en espacio tanh 3D)."""
+    return torch.zeros_like(a_squashed)
+
+
+def compute_tqc_certainty_scale(q_act: torch.Tensor, q_cash: torch.Tensor) -> torch.Tensor:
+    """Escala de certidumbre TQC en {0} U [0.40, 1.0] mediante ventaja media sobre Cash y acuerdo epistémico."""
+    val_act_m = q_act.float().mean(dim=-1)
+    val_cash_m = q_cash.float().mean(dim=-1)
+    advantage = (val_act_m - val_cash_m).mean(dim=-1)
+    disagreement = val_act_m.std(dim=-1, unbiased=False) if val_act_m.shape[1] > 1 else torch.zeros_like(advantage)
+    agreement = torch.exp(-disagreement / 3.0)
+    raw_cert = torch.clamp(torch.sigmoid(advantage + 0.5) * agreement, min=0.40, max=1.0)
+    return torch.where(advantage > -0.15, raw_cert, torch.zeros_like(raw_cert))

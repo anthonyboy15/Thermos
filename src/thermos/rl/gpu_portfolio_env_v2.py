@@ -59,6 +59,7 @@ class GPUPortfolioEnvV2:
         max_ep_len: int = 1080,
         feat_noise_std: float = 0.05,
         feat_dropout_p: float = 0.10,
+        hard_sample_prob: float = 0.0,
         device: torch.device | str = "cpu",
     ) -> None:
         self.device = torch.device(device)
@@ -78,6 +79,7 @@ class GPUPortfolioEnvV2:
         self.max_asset_weight = float(max_asset_weight)
         self.feat_noise_std = float(feat_noise_std)
         self.feat_dropout_p = float(feat_dropout_p)
+        self.hard_sample_prob = float(hard_sample_prob)
 
         if self.T <= self.L + 4:
             raise ValueError(f"Serie demasiado corta ({self.T}) para lookback={self.L}")
@@ -123,7 +125,7 @@ class GPUPortfolioEnvV2:
 
     def _sample_reset_state(self, mask: torch.Tensor) -> None:
         if self.train_mode:
-            use_hard = torch.rand(self.B, device=self.device) < 0.5
+            use_hard = torch.rand(self.B, device=self.device) < self.hard_sample_prob
             valid_len = len(self._uniform_probs)
             u_idx = torch.randint(0, valid_len, (self.B,), device=self.device)
             h_idx = torch.multinomial(self._hard_probs, self.B, replacement=True)
@@ -239,14 +241,8 @@ class GPUPortfolioEnvV2:
         new_equity = eq_curr
         new_peak = torch.maximum(self.peak_equity, new_equity)
         new_dd = torch.clamp(1.0 - new_equity / torch.clamp(new_peak, min=1e-6), min=0.0)
-        dd_excess_delta = torch.clamp(new_dd - torch.clamp(self.current_dd, min=0.15), min=0.0)
-        tail_loss = torch.clamp(-port_net - 0.05, min=0.0)
-
-        reward = 100.0 * (
-            port_net
-            - 0.15 * dd_excess_delta
-            - 0.5 * (tail_loss ** 2)
-        ) - torch.where(terminated, 20.0, 0.0)
+        log_ret = torch.log1p(port_net)
+        reward = 100.0 * (log_ret - 0.5 * (port_net ** 2)) - torch.where(terminated, 20.0, 0.0)
 
         curr_t = self.t_idx.clone()
         curr_port = self.get_port_state()
