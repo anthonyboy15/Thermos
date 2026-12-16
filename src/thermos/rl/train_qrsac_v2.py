@@ -117,20 +117,20 @@ def train_single_seed_fold_v2(
     scaler_iqr: np.ndarray,
     out_dir: Path,
     device: torch.device,
-    total_steps: int = 1_000_000,
-    num_envs: int = 2048,
+    total_steps: int = 500_000,
+    num_envs: int = 1024,
     lookback: int = 24,
     batch_size: int = 512,
     buffer_capacity: int = 300_000,
-    updates_per_rollout: int = 8,
+    updates_per_rollout: int = 16,
     eval_every: int = 100_000,
-    warmup_steps: int = 10_240,
+    warmup_steps: int = 20_480,
     lr: float = 3e-4,
     gamma: float = 0.995,
     tau_polyak: float = 0.005,
     n_quantiles: int = 32,
     n_critics: int = 4,
-    deadband: float = 0.10,
+    deadband: float = 0.08,
     max_leverage: float = 3.0,
     max_asset_weight: float = 2.0,
     aux_weight: float = 0.25,
@@ -193,8 +193,8 @@ def train_single_seed_fold_v2(
     actor_opt = torch.optim.AdamW(actor.parameters(), lr=lr, weight_decay=1e-4)
     critic_opt = torch.optim.AdamW(critic.parameters(), lr=lr, weight_decay=1e-4)
 
-    target_entropy = -float(n_assets + 1)  # -4.0 sobre [dir_1..3, lev]
-    log_alpha = torch.tensor(math.log(0.15), device=device, dtype=torch.float32, requires_grad=True)
+    target_entropy = -2.0
+    log_alpha = torch.tensor(math.log(0.02), device=device, dtype=torch.float32, requires_grad=True)
     alpha_opt = torch.optim.Adam([log_alpha], lr=lr)
 
     taus = (torch.arange(n_quantiles, device=device, dtype=torch.float32) + 0.5) / n_quantiles
@@ -232,11 +232,22 @@ def train_single_seed_fold_v2(
         with torch.no_grad():
             if steps_done < warmup_steps:
                 resample_mask = torch.rand((num_envs, 1), device=device) < (1.0 / 12.0)
-                sticky_u = torch.where(resample_mask, torch.randn_like(sticky_u) * 1.2, sticky_u)
+                half = num_envs // 2
+                u_rand = torch.randn((num_envs, n_assets + 1), device=device) * 1.2
+                # Mitad guiada por prior LightGBM causal (RLPD warmup con trayectorias reales Long/Short)
+                if num_envs >= 2:
+                    prior_sig = obs_win[half:, -1, :, -1]  # lgbm_pred_18b normalizado en [N_half, 3]
+                    u_dir_prior = torch.clamp(prior_sig * 1.2 + torch.randn_like(prior_sig) * 0.4, -3.0, 3.0)
+                    u_lev_prior = torch.randn((num_envs - half, 1), device=device) * 0.7
+                    u_prior = torch.cat([u_dir_prior, u_lev_prior], dim=-1)
+                    u_cand = torch.cat([u_rand[:half], u_prior], dim=0)
+                else:
+                    u_cand = u_rand
+                sticky_u = torch.where(resample_mask, u_cand, sticky_u)
                 d = torch.tanh(sticky_u[:, :n_assets])
                 g = torch.sigmoid(sticky_u[:, n_assets:])
                 a_sq = torch.cat([d, g], dim=-1)
-                norm = torch.clamp(torch.abs(d).sum(dim=-1, keepdim=True), min=1.0)
+                norm = torch.clamp(torch.abs(d).sum(dim=-1, keepdim=True), min=0.5)
                 w_target = torch.clamp((d / norm) * (g * max_leverage), -max_asset_weight, max_asset_weight)
             else:
                 with torch.amp.autocast("cuda", dtype=torch.bfloat16, enabled=use_amp):
@@ -307,7 +318,7 @@ def train_single_seed_fold_v2(
                 with torch.amp.autocast("cuda", dtype=torch.bfloat16, enabled=use_amp):
                     _, pi_asq, pi_logp = actor(b_cwin, b_cport, deterministic=False)
                     q_pi = critic.forward_from_enc(enc_c.detach(), pi_asq)
-                q_cvar = compute_risk_averse_q(q_pi, cvar_alpha=0.20, mean_weight=0.60)
+                q_cvar = compute_risk_averse_q(q_pi, cvar_alpha=0.20, mean_weight=0.80)
                 alpha_cur = log_alpha.exp().detach()
                 a_loss = (alpha_cur * pi_logp - q_cvar).mean()
                 if not torch.isfinite(a_loss):
@@ -327,7 +338,7 @@ def train_single_seed_fold_v2(
                 alpha_loss.backward()
                 alpha_opt.step()
                 with torch.no_grad():
-                    log_alpha.clamp_(math.log(1e-4), math.log(1.5))
+                    log_alpha.clamp_(math.log(1e-4), math.log(0.05))
 
                 with torch.no_grad():
                     for pt, p in zip(critic_target.parameters(), critic.parameters()):
@@ -434,7 +445,7 @@ def evaluate_stitched_oos_v2(
     ckpt_map: dict[int, list[Path]],
     device: torch.device,
     lookback: int = 24,
-    deadband: float = 0.10,
+    deadband: float = 0.08,
     max_leverage: float = 3.0,
     max_asset_weight: float = 2.0,
     lgbm_estimators: int = 120,
@@ -627,16 +638,16 @@ def parse_args() -> argparse.Namespace:
     p = argparse.ArgumentParser(description="THERMOS QR-SAC v2 Walk-Forward GPU Trainer")
     p.add_argument("--data", type=str, default="data/processed/panel_4h_v2_tensors_2021_2026.npz")
     p.add_argument("--out-dir", type=str, default="artifacts/qrsac_v2_run1")
-    p.add_argument("--total-steps", type=int, default=1_000_000)
+    p.add_argument("--total-steps", type=int, default=500_000)
     p.add_argument("--seeds", type=int, nargs="+", default=[11, 22, 33])
     p.add_argument("--folds", type=int, nargs="+", default=[1, 2, 3])
-    p.add_argument("--num-envs", type=int, default=2048)
+    p.add_argument("--num-envs", type=int, default=1024)
     p.add_argument("--batch-size", type=int, default=512)
     p.add_argument("--buffer-capacity", type=int, default=300_000)
-    p.add_argument("--updates-per-rollout", type=int, default=8)
+    p.add_argument("--updates-per-rollout", type=int, default=16)
     p.add_argument("--eval-every", type=int, default=100_000)
-    p.add_argument("--warmup-steps", type=int, default=10_240)
-    p.add_argument("--deadband", type=float, default=0.10)
+    p.add_argument("--warmup-steps", type=int, default=20_480)
+    p.add_argument("--deadband", type=float, default=0.08)
     p.add_argument("--max-leverage", type=float, default=3.0)
     p.add_argument("--lgbm-estimators", type=int, default=120)
     p.add_argument("--compile", action="store_true")

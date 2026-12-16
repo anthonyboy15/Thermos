@@ -217,15 +217,14 @@ class GPUPortfolioEnvV2:
         new_equity = self.equity * (1.0 + port_net)
         new_peak = torch.maximum(self.peak_equity, new_equity)
         new_dd = torch.clamp(1.0 - new_equity / torch.clamp(new_peak, min=1e-6), min=0.0)
-        dd_excess_delta = torch.clamp(new_dd - torch.clamp(self.current_dd, min=0.12), min=0.0)
+        dd_excess_delta = torch.clamp(new_dd - torch.clamp(self.current_dd, min=0.15), min=0.0)
         tail_loss = torch.clamp(-port_net - 0.03, min=0.0)
 
         terminated = new_equity <= 0.15
-        reward = 100.0 * (
-            log_ret
-            - 0.25 * dd_excess_delta
-            - 1.0 * (tail_loss ** 2)
-            - 0.0002 * traded_l1
+        reward = 300.0 * (
+            port_net
+            - 0.15 * dd_excess_delta
+            - 0.5 * (tail_loss ** 2)
         ) - torch.where(terminated, 20.0, 0.0)
 
         # Deriva natural exacta de pesos firmados bajo futuros
@@ -276,7 +275,7 @@ def run_deterministic_eval_v2(
     end_idx: int,
     c_rt: float = 0.0020,
     lag_bars: int = 0,
-    deadband: float = 0.10,
+    deadband: float = 0.08,
     max_leverage: float = 3.0,
     max_asset_weight: float = 2.0,
     min_notional_weight: float = 0.0,

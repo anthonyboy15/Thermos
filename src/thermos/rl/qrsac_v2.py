@@ -123,11 +123,12 @@ class SignedLeverageActor(nn.Module):
             nn.SiLU(),
         )
         self.mu_head = nn.Linear(hidden_dim, self.act_dim)
+        nn.init.zeros_(self.mu_head.bias)
         self.log_std_head = nn.Linear(hidden_dim, self.act_dim)
 
     def _map_squashed_to_weights(self, d: torch.Tensor, g: torch.Tensor) -> torch.Tensor:
         lev = g * self.max_leverage
-        norm = torch.clamp(torch.abs(d).sum(dim=-1, keepdim=True), min=1.0)
+        norm = torch.clamp(torch.abs(d).sum(dim=-1, keepdim=True), min=0.5)
         w_raw = (d / norm) * lev
         return clip_signed_weights(w_raw, max_leverage=self.max_leverage, max_asset_weight=self.max_asset_weight)
 
