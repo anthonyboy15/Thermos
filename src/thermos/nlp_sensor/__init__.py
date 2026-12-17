@@ -1,5 +1,7 @@
-"""Sensor NLP congelado sobre ONNX Runtime CPU (sin PyTorch ni acceso a red/broker)."""
+"""Sensores NLP: DeepSeek Radar (OpenCode Go) y ONNX Runtime CPU opcional."""
 
-from thermos.nlp_sensor.onnx_runner import FrozenONNXSentimentSensor, SentimentOutput
-
-__all__ = ["FrozenONNXSentimentSensor", "SentimentOutput"]
+try:
+    from thermos.nlp_sensor.onnx_runner import FrozenONNXSentimentSensor, SentimentOutput
+    __all__ = ["FrozenONNXSentimentSensor", "SentimentOutput"]
+except ImportError:
+    __all__ = []
