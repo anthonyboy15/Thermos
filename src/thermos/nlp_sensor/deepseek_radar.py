@@ -99,7 +99,7 @@ class DeepSeekNewsRadar:
         base_url: str = OPENCODE_GO_BASE_URL,
         model: str = DEFAULT_DEEPSEEK_MODEL,
         max_daily_calls: int = 60,
-        timeout: float = 20.0,
+        timeout: float = 45.0,
         session_id: str | None = None,
     ) -> None:
         self.api_key = api_key if api_key is not None else os.environ.get("OPENCODE_API_KEY", "")
@@ -126,7 +126,7 @@ class DeepSeekNewsRadar:
             '{"novelty": float[0..1], "severity": float[0..10], '
             '"direction_btc": float[-1..1], "direction_eth": float[-1..1], "direction_sol": float[-1..1], '
             '"emotion_regime": "STRUCTURAL_FEAR"|"PANIC_CAPITULATION"|"EUPHORIA_FOMO"|"INSTITUTIONAL_BULL"|"NOISE", '
-            '"horizon": "INTRADAY"|"SWING"|"STRUCTURAL", "reasoning": str}\n\n'
+            '"horizon": "INTRADAY"|"SWING"|"STRUCTURAL", "reasoning": str (máx 25 palabras)}\n\n'
             f"Tier más alto: {cluster.tier_min} | Fuentes ({cluster.source_count}): {', '.join(cluster.sources[:6])}\n"
             f"Titulares: {json.dumps(cluster.sample_titles, ensure_ascii=False)}\n"
             f"Resúmenes: {json.dumps(cluster.sample_summaries, ensure_ascii=False)}\n"

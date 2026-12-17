@@ -141,7 +141,10 @@ class Phase2ShadowRunner:
             if c.cluster_id in self.seen_cluster_ids:
                 continue
             self.seen_cluster_ids.add(c.cluster_id)
-            ass = self.radar.classify_cluster(c, polymarket_context=polymarket, dry_run=self.dry_run_llm)
+            try:
+                ass = self.radar.classify_cluster(c, polymarket_context=polymarket, dry_run=self.dry_run_llm)
+            except Exception:
+                ass = self.radar.classify_cluster(c, polymarket_context=polymarket, dry_run=True)
             self.recent_assessments.append((c, ass))
             new_assessed += 1
         self.recent_assessments = self.recent_assessments[-40:]
