@@ -1,0 +1,272 @@
+"""Runner 24/7 de Fase 2: Shadow OMS en tiempo real sobre Hyperliquid ($50 USDC virtuales)."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import time
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+import httpx
+import torch
+
+from thermos.data_contract.collectors_whales_macro import HyperliquidWhaleSensor
+from thermos.execution.hyperliquid_oms import HyperliquidOMS, OMSConfig, round_price_sigfigs
+from thermos.execution.l2_tactical_calibrator import (
+    compute_l2_orderbook_imbalance,
+    select_calibrated_maker_offset_bps,
+)
+from thermos.execution.shadow_paper import ShadowPaperEngine
+from thermos.nlp_sensor.deepseek_radar import (
+    DeepSeekNewsRadar,
+    NewsClusterAssessment,
+    apply_news_shock_and_emotion_modulation,
+)
+from thermos.nlp_sensor.event_clusterer import NewsEventCluster, cluster_news_events
+from thermos.nlp_sensor.news_sources import fetch_all_tier_feeds, fetch_polymarket_signals
+from thermos.risk.circuit_breakers import CircuitBreakerMonitor, RiskAccountState
+from thermos.signals.portfolio_fusion import concentrate_for_min_notional
+
+COINS = ("BTC", "ETH", "SOL")
+HYPERLIQUID_INFO_URL = "https://api.hyperliquid.xyz/info"
+
+
+def load_dotenv_file(env_path: Path = Path(".env")) -> None:
+    if not env_path.exists():
+        return
+    for line in env_path.read_text(encoding="utf-8").splitlines():
+        s = line.strip()
+        if not s or s.startswith("#") or "=" not in s:
+            continue
+        k, v = s.split("=", 1)
+        os.environ.setdefault(k.strip(), v.strip().strip('"').strip("'"))
+
+
+def fetch_hl_live_snapshot(timeout: float = 10.0) -> dict[str, dict[str, Any]]:
+    """Obtiene BBO, OBI L2, markPx y funding horario en vivo desde Hyperliquid /info."""
+    snap: dict[str, dict[str, Any]] = {}
+    with httpx.Client(timeout=timeout) as cli:
+        meta_resp = cli.post(HYPERLIQUID_INFO_URL, json={"type": "metaAndAssetCtxs"})
+        meta_resp.raise_for_status()
+        meta_raw = meta_resp.json()
+        universe = meta_raw[0]["universe"]
+        ctxs = meta_raw[1]
+        ctx_map = {u["name"]: ctx for u, ctx in zip(universe, ctxs)}
+
+        for coin in COINS:
+            l2_resp = cli.post(HYPERLIQUID_INFO_URL, json={"type": "l2Book", "coin": coin})
+            l2_resp.raise_for_status()
+            levels = l2_resp.json().get("levels", [[], []])
+            bid0 = float(levels[0][0]["px"]) if levels[0] else 0.0
+            ask0 = float(levels[1][0]["px"]) if levels[1] else 0.0
+            obi = compute_l2_orderbook_imbalance(levels, depth=5)
+            ctx = ctx_map.get(coin, {})
+            snap[coin] = {
+                "bid": bid0,
+                "ask": ask0,
+                "mid": 0.5 * (bid0 + ask0) if (bid0 > 0 and ask0 > 0) else float(ctx.get("markPx", 0.0)),
+                "obi": round(obi, 4),
+                "funding_1h": float(ctx.get("funding", 0.0) or 0.0),
+                "open_interest": float(ctx.get("openInterest", 0.0) or 0.0),
+            }
+    return snap
+
+
+class Phase2ShadowRunner:
+    """Orquestador 15m/24h de Paper Trading con Radar Emocional DeepSeek y Shadow OMS."""
+
+    def __init__(
+        self,
+        out_dir: Path = Path("artifacts/phase2_shadow"),
+        initial_equity_usd: float = 50.0,
+        dry_run_llm: bool = False,
+    ) -> None:
+        self.out_dir = out_dir
+        self.out_dir.mkdir(parents=True, exist_ok=True)
+        self.ledger_path = self.out_dir / "shadow_ledger.jsonl"
+        self.state_path = self.out_dir / "state.json"
+
+        self.engine = ShadowPaperEngine(equity_usd=initial_equity_usd, taker_fee_bps=4.5, maker_fee_bps=1.5)
+        self.oms = HyperliquidOMS(OMSConfig(use_schedule_cancel=False, entry_alo_timeout_sec=60, max_ioc_chase_bps=12.0))
+        self.risk_state = RiskAccountState(
+            peak_equity_usd=initial_equity_usd,
+            day_start_equity_usd=initial_equity_usd,
+            week_start_equity_usd=initial_equity_usd,
+            current_equity_usd=initial_equity_usd,
+        )
+        self.circuit_breaker = CircuitBreakerMonitor()
+        self.radar = DeepSeekNewsRadar(max_daily_calls=60)
+        self.dry_run_llm = bool(dry_run_llm)
+
+        self.seen_cluster_ids: set[str] = set()
+        self.recent_assessments: list[tuple[NewsEventCluster, NewsClusterAssessment]] = []
+        self.last_funding_hour: int | None = None
+        self.last_rebalance_day: int | None = None
+        self.funding_history_4h: dict[str, list[float]] = {c: [] for c in COINS}
+
+    def run_cycle(
+        self,
+        hl_snap: dict[str, dict[str, Any]] | None = None,
+        hl_whales: dict[str, float] | None = None,
+        news_clusters: list[NewsEventCluster] | None = None,
+        polymarket: list[dict[str, Any]] | None = None,
+        strategic_weights: torch.Tensor | None = None,
+        now_ts_ms: int | None = None,
+    ) -> dict[str, Any]:
+        ts_ms = now_ts_ms or int(datetime.now(timezone.utc).timestamp() * 1000)
+        dt = datetime.fromtimestamp(ts_ms / 1000, tz=timezone.utc)
+        cur_hour = ts_ms // 3_600_000
+        cur_day = ts_ms // 86_400_000
+
+        snap = hl_snap if hl_snap is not None else fetch_hl_live_snapshot()
+        if hl_whales is None:
+            try:
+                ws = HyperliquidWhaleSensor(timeout=8.0)
+                hl_whales = ws.fetch_smart_vault_consensus(top_k=5)
+                ws.close()
+            except Exception:
+                hl_whales = {}
+
+        if news_clusters is None:
+            raw_items, _ = fetch_all_tier_feeds(timeout=6.0, max_workers=16)
+            news_clusters = cluster_news_events(raw_items, max_clusters=25)
+        if polymarket is None:
+            polymarket = fetch_polymarket_signals(timeout=6.0)
+
+        new_assessed = 0
+        for c in news_clusters[:10]:
+            if c.cluster_id in self.seen_cluster_ids:
+                continue
+            self.seen_cluster_ids.add(c.cluster_id)
+            ass = self.radar.classify_cluster(c, polymarket_context=polymarket, dry_run=self.dry_run_llm)
+            self.recent_assessments.append((c, ass))
+            new_assessed += 1
+        self.recent_assessments = self.recent_assessments[-40:]
+
+        if self.last_funding_hour != cur_hour:
+            self.last_funding_hour = cur_hour
+            for coin in list(self.engine.positions.keys()):
+                mid = snap[coin]["mid"]
+                fr = snap[coin]["funding_1h"]
+                self.engine.apply_hourly_funding(coin, mid, fr)
+                self.funding_history_4h[coin].append(fr * 4.0)
+                self.funding_history_4h[coin] = self.funding_history_4h[coin][-6:]
+
+        closed_events: list[dict[str, Any]] = []
+        for coin in list(self.engine.positions.keys()):
+            pos = self.engine.positions[coin]
+            mid = snap[coin]["mid"]
+            hit_sl = (mid <= pos.stop_loss_price) if pos.direction == 1 else (mid >= pos.stop_loss_price)
+            hit_tp = (mid >= pos.take_profit_price) if pos.direction == 1 else (mid <= pos.take_profit_price)
+            bleed = self.oms.should_trigger_funding_bleed_exit(
+                self.funding_history_4h[coin], is_long=(pos.direction == 1)
+            )
+            if hit_sl or hit_tp or bleed:
+                reason = "STOP_LOSS" if hit_sl else ("TAKE_PROFIT" if hit_tp else "FUNDING_BLEED")
+                closed_events.append(self.engine.close_position(coin, mid, ts_ms, reason, is_maker=hit_tp))
+            else:
+                new_sl = self.oms.compute_trailing_sl_update(
+                    is_buy=(pos.direction == 1),
+                    entry_px=pos.entry_price,
+                    current_px=mid,
+                    current_sl_px=pos.stop_loss_price,
+                    atr_px=pos.entry_price * 0.015,
+                )
+                if new_sl is not None:
+                    pos.stop_loss_price = new_sl
+
+        w_base = strategic_weights if strategic_weights is not None else torch.zeros((1, 3), dtype=torch.float32)
+        w_mod, news_meta = apply_news_shock_and_emotion_modulation(w_base, self.recent_assessments, now_ts_ms=ts_ms)
+        if news_meta["shock_triggered"]:
+            for idx, coin in enumerate(COINS):
+                if coin in self.engine.positions and float(w_mod[0, idx].item()) == 0.0:
+                    closed_events.append(
+                        self.engine.close_position(coin, snap[coin]["mid"], ts_ms, "NEWS_SHOCK_SHIELD", is_maker=False)
+                    )
+
+        rebalance_plans: list[dict[str, Any]] = []
+        if (self.last_rebalance_day != cur_day) or (strategic_weights is not None):
+            self.last_rebalance_day = cur_day
+            w_conc = concentrate_for_min_notional(w_mod, min_notional_weight=0.21, max_single_weight=1.5)
+            self.risk_state.current_equity_usd = self.engine.equity_usd
+            self.risk_state.peak_equity_usd = max(self.risk_state.peak_equity_usd, self.engine.equity_usd)
+            can_trade, _ = self.circuit_breaker.check_account(self.risk_state)
+            for idx, coin in enumerate(COINS):
+                w_i = float(w_conc[0, idx].item())
+                notional = abs(w_i) * self.engine.equity_usd
+                if abs(w_i) < 0.21 or notional < 10.50 or not can_trade:
+                    continue
+                if coin in self.engine.positions:
+                    continue
+                is_buy = w_i > 0.0
+                mid = snap[coin]["mid"]
+                if mid <= 0:
+                    continue
+                off_bps = select_calibrated_maker_offset_bps(is_buy=is_buy, volume_imbalance=0.0, l2_obi=snap[coin]["obi"])
+                lim_px = round_price_sigfigs(mid * (1.0 - off_bps / 10_000.0) if is_buy else mid * (1.0 + off_bps / 10_000.0))
+                sl_px = round_price_sigfigs(lim_px * (0.96 if is_buy else 1.04))
+                tp_px = round_price_sigfigs(lim_px * (1.08 if is_buy else 0.92))
+                sz = round(notional / lim_px, 4)
+                plan = self.oms.build_maker_first_rebalance_plan(
+                    coin=coin,
+                    is_buy=is_buy,
+                    size=sz,
+                    best_bid=snap[coin]["bid"] or mid,
+                    best_ask=snap[coin]["ask"] or mid,
+                    stop_loss_px=sl_px,
+                    take_profit_px=tp_px,
+                )
+                rebalance_plans.append({"coin": coin, "weight": round(w_i, 4), "notional_usd": round(notional, 2), "offset_bps": off_bps, "plan": plan})
+                self.engine.open_position(
+                    symbol=coin,
+                    direction=1 if is_buy else -1,
+                    size_contracts=sz,
+                    fill_price=lim_px,
+                    stop_loss_pct=0.04,
+                    take_profit_pct=0.08,
+                    ts_ms=ts_ms,
+                    holding_max_hours=48,
+                    is_maker=True,
+                )
+
+        record = {
+            "ts_utc": dt.isoformat(),
+            "equity_usd": round(self.engine.equity_usd, 4),
+            "open_positions": list(self.engine.positions.keys()),
+            "closed_this_tick": closed_events,
+            "new_news_assessed": new_assessed,
+            "deepseek_calls_today": self.radar.calls_today,
+            "news_meta": news_meta,
+            "hl_whales_btc_eth_sol": {k: round(hl_whales.get(k, 0.0), 3) for k in COINS},
+            "rebalance_plans_count": len(rebalance_plans),
+            "l2_snapshot": snap,
+        }
+        with self.ledger_path.open("a", encoding="utf-8") as fh:
+            fh.write(json.dumps(record) + "\n")
+        self.state_path.write_text(json.dumps(record, indent=2), encoding="utf-8")
+        return record
+
+
+def main() -> None:
+    load_dotenv_file()
+    p = argparse.ArgumentParser(description="THERMOS Fase 2 Shadow OMS Live Runner")
+    p.add_argument("--once", action="store_true", help="Ejecuta un ciclo completo y termina.")
+    p.add_argument("--interval-sec", type=int, default=900, help="Intervalo en segundos (default 900 = 15m).")
+    p.add_argument("--dry-run-llm", action="store_true", help="Usa heurística local en vez de llamar a DeepSeek.")
+    args = p.parse_args()
+
+    runner = Phase2ShadowRunner(dry_run_llm=args.dry_run_llm)
+    while True:
+        rec = runner.run_cycle()
+        print(
+            f"[{rec['ts_utc']}] eq=${rec['equity_usd']:.2f} pos={rec['open_positions']} "
+            f"news_calls={rec['deepseek_calls_today']}/60 shock={rec['news_meta']['shock_triggered']} "
+            f"hl_whales={rec['hl_whales_btc_eth_sol']}",
+            flush=True,
+        )
+        if args.once:
+            break
+        time.sleep(max(30, args.interval_sec))

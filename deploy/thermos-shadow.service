@@ -1,0 +1,18 @@
+[Unit]
+Description=THERMOS Phase 2 Shadow OMS Live Runner (Hyperliquid + DeepSeek News Radar)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=ubuntu
+WorkingDirectory=/home/ubuntu/Thermos
+EnvironmentFile=/home/ubuntu/Thermos/.env
+ExecStart=/home/ubuntu/Thermos/.venv/bin/python /home/ubuntu/Thermos/scripts/run_phase2_shadow.py --interval-sec 900
+Restart=always
+RestartSec=15
+StandardOutput=append:/home/ubuntu/Thermos/artifacts/phase2_shadow/service.log
+StandardError=append:/home/ubuntu/Thermos/artifacts/phase2_shadow/service.err
+
+[Install]
+WantedBy=multi-user.target
