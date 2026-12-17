@@ -60,6 +60,8 @@ class GPUPortfolioEnvV2:
         feat_noise_std: float = 0.05,
         feat_dropout_p: float = 0.10,
         hard_sample_prob: float = 0.0,
+        btc_regime_shield: bool = False,
+        btc_sma_pair: torch.Tensor | None = None,
         device: torch.device | str = "cpu",
     ) -> None:
         self.device = torch.device(device)
@@ -80,6 +82,10 @@ class GPUPortfolioEnvV2:
         self.feat_noise_std = float(feat_noise_std)
         self.feat_dropout_p = float(feat_dropout_p)
         self.hard_sample_prob = float(hard_sample_prob)
+        self.btc_regime_shield = bool(btc_regime_shield)
+        self.btc_sma_pair = (
+            btc_sma_pair.to(device=self.device, dtype=torch.float32) if btc_sma_pair is not None else None
+        )
 
         if self.T <= self.L + 4:
             raise ValueError(f"Serie demasiado corta ({self.T}) para lookback={self.L}")
@@ -201,6 +207,12 @@ class GPUPortfolioEnvV2:
             max_leverage=self.max_leverage,
             max_asset_weight=self.max_asset_weight,
         )
+        if self.btc_regime_shield and self.btc_sma_pair is not None:
+            sma_now = self.btc_sma_pair[self.t_idx]  # [B, 2] -> [b120, b300]
+            bear = ((sma_now[:, 0] < 0.0) & (sma_now[:, 1] < 0.0)).unsqueeze(-1)
+            bull = ((sma_now[:, 0] > 0.0) & (sma_now[:, 1] > 0.0)).unsqueeze(-1)
+            w_t = torch.where(bear, torch.clamp(w_t, max=0.0), w_t)
+            w_t = torch.where(bull, torch.clamp(w_t, min=0.0), w_t)
 
         # Histéresis alta: si sum(|w_target - w_prev|) < deadband, no rebalancear
         traded_l1_raw = torch.abs(w_t - self.w_prev).sum(dim=-1)

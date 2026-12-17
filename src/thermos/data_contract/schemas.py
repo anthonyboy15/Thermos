@@ -153,6 +153,11 @@ def parse_binance_klines_csv(
     return bars
 
 
+def _safe_float(val: str | None, default: float = 0.0) -> float:
+    s = (val or "").strip()
+    return float(s) if s else default
+
+
 def parse_binance_metrics_csv(
     csv_text: str,
     lag_ms: int = 60_000,
@@ -161,6 +166,8 @@ def parse_binance_metrics_csv(
     points: list[DerivsMetricsPoint] = []
     reader = csv.DictReader(io.StringIO(csv_text))
     for row in reader:
+        if not (row.get("sum_open_interest") or "").strip():
+            continue
         ts_ms = _parse_iso_or_space_utc_ms(row["create_time"])
         points.append(
             DerivsMetricsPoint(
@@ -168,11 +175,11 @@ def parse_binance_metrics_csv(
                 event_ts_ms=ts_ms,
                 available_ts_ms=ts_ms + lag_ms,
                 sum_open_interest=float(row["sum_open_interest"]),
-                sum_open_interest_value=float(row["sum_open_interest_value"]),
-                count_toptrader_ls_ratio=float(row["count_toptrader_long_short_ratio"]),
-                sum_toptrader_ls_ratio=float(row["sum_toptrader_long_short_ratio"]),
-                count_ls_ratio=float(row["count_long_short_ratio"]),
-                sum_taker_ls_vol_ratio=float(row["sum_taker_long_short_vol_ratio"]),
+                sum_open_interest_value=_safe_float(row.get("sum_open_interest_value"), 0.0),
+                count_toptrader_ls_ratio=_safe_float(row.get("count_toptrader_long_short_ratio"), 1.0),
+                sum_toptrader_ls_ratio=_safe_float(row.get("sum_toptrader_long_short_ratio"), 1.0),
+                count_ls_ratio=_safe_float(row.get("count_long_short_ratio"), 1.0),
+                sum_taker_ls_vol_ratio=_safe_float(row.get("sum_taker_long_short_vol_ratio"), 1.0),
             )
         )
     return points

@@ -154,3 +154,84 @@ class HyperliquidOMS:
             "ack_ms": ack_ms,
             "sl_ack_ok": ack_ms <= self.cfg.sl_ack_timeout_ms,
         }
+
+    def build_maker_first_rebalance_plan(
+        self,
+        coin: str,
+        is_buy: bool,
+        size: float,
+        best_bid: float,
+        best_ask: float,
+        stop_loss_px: float,
+        take_profit_px: float | None = None,
+    ) -> dict[str, Any]:
+        """Genera plan Maker-First (`Alo` Post-Only en BBO) con fallback `Ioc` acotado.
+
+        Preserva la regla inviolable Ajuste 2: jamás usa `scheduleCancel`; si el `Alo`
+        expira tras `entry_alo_timeout_sec`, solo se cancela la entrada (`reduceOnly=False`)
+        manteniendo intacto cualquier `normalTpsl` L1 existente.
+        """
+        if best_bid <= 0 or best_ask <= 0 or best_ask < best_bid:
+            raise ValueError(f"BBO inválido para {coin}: bid={best_bid}, ask={best_ask}")
+        mid = 0.5 * (best_bid + best_ask)
+        maker_px = round_price_sigfigs(best_bid if is_buy else best_ask)
+        chase_mult = self.cfg.max_ioc_chase_bps / 10_000.0
+        ioc_cap_px = round_price_sigfigs(mid * (1.0 + chase_mult) if is_buy else mid * (1.0 - chase_mult))
+
+        alo_orders, grouping = self.build_entry_and_sl_orders(
+            coin=coin,
+            is_buy=is_buy,
+            size=size,
+            limit_px=maker_px,
+            stop_loss_px=stop_loss_px,
+            take_profit_px=take_profit_px,
+            tif="Alo",
+        )
+        return {
+            "coin": coin,
+            "grouping": grouping,
+            "primary_orders": alo_orders,
+            "alo_timeout_sec": self.cfg.entry_alo_timeout_sec,
+            "fallback_tif": "Ioc",
+            "fallback_limit_px": ioc_cap_px,
+            "use_schedule_cancel": False,
+        }
+
+    @staticmethod
+    def compute_trailing_sl_update(
+        is_buy: bool,
+        entry_px: float,
+        current_px: float,
+        current_sl_px: float,
+        atr_px: float,
+        trigger_atr_mult: float = 2.5,
+        trail_atr_mult: float = 1.5,
+    ) -> float | None:
+        """Calcula nuevo Stop-Loss L1 (normalTpsl) si ganancia >= 2.5x ATR; nunca ensancha el SL."""
+        if atr_px <= 0 or entry_px <= 0 or current_px <= 0:
+            return None
+        if is_buy:
+            if (current_px - entry_px) < trigger_atr_mult * atr_px:
+                return None
+            cand = round_price_sigfigs(max(entry_px, current_px - trail_atr_mult * atr_px))
+            return cand if cand > current_sl_px else None
+        if (entry_px - current_px) < trigger_atr_mult * atr_px:
+            return None
+        cand = round_price_sigfigs(min(entry_px, current_px + trail_atr_mult * atr_px))
+        return cand if cand < current_sl_px else None
+
+    @staticmethod
+    def should_trigger_funding_bleed_exit(
+        recent_funding_4h_rates: list[float],
+        is_long: bool,
+        max_apr_bleed: float = 0.50,
+        consecutive_bars: int = 3,
+    ) -> bool:
+        """Activa salida protectora si el funding pagado supera >50% APR por 3 barras 4h seguidas."""
+        if len(recent_funding_4h_rates) < consecutive_bars:
+            return False
+        bar_thr = max_apr_bleed / 2190.0
+        tail = recent_funding_4h_rates[-consecutive_bars:]
+        if is_long:
+            return all(r > bar_thr for r in tail)
+        return all((-r) > bar_thr for r in tail)

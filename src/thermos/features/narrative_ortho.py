@@ -22,6 +22,7 @@ def compute_causal_narrative_features(
         ("finbert_net_polarity", 0.0),
         ("gdelt_doc_count", 0.0),
         ("wiki_views", 0.0),
+        ("fng_value", 50.0),
     ]:
         if col not in df.columns:
             df = df.with_columns(pl.lit(default).alias(col))
@@ -33,6 +34,7 @@ def compute_causal_narrative_features(
             (
                 0.5 * pl.col("gdelt_v2tone_mean").fill_null(0.0)
                 + 5.0 * pl.col("finbert_net_polarity").fill_null(0.0)
+                + (pl.col("fng_value").fill_null(50.0) - 50.0) / 25.0
             ).alias("_raw_tone_mix"),
         ]
     )
