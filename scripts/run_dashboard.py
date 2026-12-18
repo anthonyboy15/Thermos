@@ -1,4 +1,4 @@
-"""Dashboard web ligero (solo lectura, cero dependencias extra) para monitorear THERMOS Fase 2."""
+"""Dashboard web multi-estrategia (panel lateral PAPER vs LIVE) para monitorear THERMOS 24/7."""
 
 from __future__ import annotations
 
@@ -8,8 +8,30 @@ import json
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
+from urllib.parse import parse_qs, urlparse
 
 DEFAULT_DATA_DIR = Path("artifacts/phase2_shadow")
+DEFAULT_REGISTRY_PATH = Path("configs/strategies_registry.json")
+
+
+def load_strategies_registry(registry_path: Path = DEFAULT_REGISTRY_PATH) -> list[dict[str, Any]]:
+    if registry_path.exists():
+        try:
+            data = json.loads(registry_path.read_text(encoding="utf-8"))
+            if isinstance(data, list) and data:
+                return data
+        except Exception:
+            pass
+    return [
+        {
+            "id": "core_rl",
+            "name": "S01 — Core RL (BTC/ETH/SOL)",
+            "mode": "PAPER",
+            "initial_equity_usd": 50.0,
+            "data_dir": str(DEFAULT_DATA_DIR),
+            "description": "QR-SAC v3 + LightGBM + Escudo BTC + Radar Gemini",
+        }
+    ]
 
 
 def load_dashboard_payload(data_dir: Path = DEFAULT_DATA_DIR, max_history: int = 200) -> dict[str, Any]:
@@ -46,11 +68,11 @@ def load_dashboard_payload(data_dir: Path = DEFAULT_DATA_DIR, max_history: int =
     }
 
 
-def _svg_equity_chart(history: list[dict[str, Any]]) -> str:
+def _svg_equity_chart(history: list[dict[str, Any]], initial_eq: float = 50.0) -> str:
     if len(history) < 2:
-        eq = history[0]["eq"] if history else 50.0
+        eq = history[0]["eq"] if history else initial_eq
         return (
-            f'<svg viewBox="0 0 640 160" class="w-full h-40">'
+            f'<svg viewBox="0 0 640 160" style="width:100%;height:160px;background:#0b1220;border-radius:10px">'
             f'<line x1="20" y1="80" x2="620" y2="80" stroke="#38bdf8" stroke-width="2" stroke-dasharray="4 4"/>'
             f'<text x="320" y="65" fill="#94a3b8" text-anchor="middle" font-size="13">Esperando más ciclos (Equity actual: ${eq:.2f})</text>'
             f'</svg>'
@@ -66,7 +88,7 @@ def _svg_equity_chart(history: list[dict[str, Any]]) -> str:
         y = h - pad - ((v - lo) / max(hi - lo, 1e-6)) * (h - 2 * pad)
         pts.append(f"{x:.1f},{y:.1f}")
     poly = " ".join(pts)
-    color = "#22c55e" if vals[-1] >= 50.0 else "#ef4444"
+    color = "#22c55e" if vals[-1] >= initial_eq else "#ef4444"
     return (
         f'<svg viewBox="0 0 {w} {h}" style="width:100%;height:160px;background:#0b1220;border-radius:10px">'
         f'<polyline fill="none" stroke="{color}" stroke-width="2.5" points="{poly}"/>'
@@ -75,19 +97,58 @@ def _svg_equity_chart(history: list[dict[str, Any]]) -> str:
     )
 
 
-def render_html(payload: dict[str, Any]) -> str:
+def _mode_badge(mode: str) -> str:
+    m = str(mode).upper()
+    if m == "LIVE":
+        return '<span class="badge live">LIVE · Dinero Real</span>'
+    return '<span class="badge paper">PAPER · Ficticio</span>'
+
+
+def render_html(
+    payload: dict[str, Any],
+    strategies: list[dict[str, Any]] | None = None,
+    active_strategy_id: str = "core_rl",
+    summaries: dict[str, dict[str, Any]] | None = None,
+) -> str:
     st = payload.get("state") or {}
-    eq = float(st.get("equity_usd", 50.0))
-    pnl_pct = ((eq / 50.0) - 1.0) * 100.0
-    peak = float(st.get("peak_equity_usd", max(eq, 50.0)))
+    strat_list = strategies or load_strategies_registry()
+    active_meta = next((s for s in strat_list if s["id"] == active_strategy_id), strat_list[0])
+    initial_eq = float(active_meta.get("initial_equity_usd", 50.0))
+
+    eq = float(st.get("equity_usd", initial_eq))
+    pnl_pct = ((eq / max(initial_eq, 1e-6)) - 1.0) * 100.0
+    peak = float(st.get("peak_equity_usd", max(eq, initial_eq)))
     dd_pct = ((peak - eq) / max(peak, 1e-6)) * 100.0
     trades_closed = int(st.get("total_trades_closed", len(payload.get("closed_trades", []))))
     open_pos = st.get("open_positions_detail") or {}
+    pending_orders = st.get("pending_limit_orders") or {}
     brain = st.get("brain_meta") or {}
     news = st.get("recent_news") or []
     snap = st.get("l2_snapshot") or {}
     whales = st.get("hl_whales_btc_eth_sol") or {}
-    chart = _svg_equity_chart(payload.get("history", []))
+    watchlist = st.get("watchlist") or []
+    signals_log = st.get("signals_log") or []
+    chart = _svg_equity_chart(payload.get("history", []), initial_eq=initial_eq)
+
+    # Sidebar de estrategias
+    sidebar_items = []
+    for s in strat_list:
+        sid = s["id"]
+        sm = (summaries or {}).get(sid, {})
+        s_eq = float(sm.get("equity_usd", s.get("initial_equity_usd", 50.0)))
+        s_init = float(s.get("initial_equity_usd", 50.0))
+        s_pnl = ((s_eq / max(s_init, 1e-6)) - 1.0) * 100.0
+        s_pos = int(sm.get("open_positions_count", 0))
+        active_cls = "strat-item active" if sid == active_meta["id"] else "strat-item"
+        sidebar_items.append(
+            f'<a href="/?strategy={html.escape(sid)}" class="{active_cls}">'
+            f'<div style="display:flex;justify-content:space-between;align-items:center;gap:6px">'
+            f'<b>{html.escape(s["name"])}</b>{_mode_badge(s.get("mode", "PAPER"))}</div>'
+            f'<div style="font-size:12px;color:#94a3b8;margin-top:6px">'
+            f'Eq: <b>${s_eq:.2f}</b> (<span style="color:{"#22c55e" if s_pnl>=0 else "#ef4444"}">{s_pnl:+.2f}%</span>) · Pos: {s_pos}</div>'
+            f'</a>'
+        )
+    sidebar_html = "".join(sidebar_items)
 
     pos_rows = "".join(
         f"<tr><td><b>{html.escape(c)}</b></td><td>{html.escape(str(d.get('direction')))}</td>"
@@ -97,21 +158,6 @@ def render_html(payload: dict[str, Any]) -> str:
         for c, d in open_pos.items()
     ) or "<tr><td colspan='7' style='color:#64748b'>Sin posiciones abiertas actualmente (100% USDC)</td></tr>"
 
-    news_rows = "".join(
-        f"<tr><td>{html.escape(str(n.get('model', '')))}</td>"
-        f"<td><b>{n.get('severity', 0)}/10</b></td>"
-        f"<td>{html.escape(str(n.get('regime', '')))}</td>"
-        f"<td>{html.escape(str(n.get('title', '')))}</td></tr>"
-        for n in news[:10]
-    ) or "<tr><td colspan='4' style='color:#64748b'>Sin eventos de noticias evaluados todavía</td></tr>"
-
-    mkt_rows = "".join(
-        f"<tr><td><b>{html.escape(c)}</b></td><td>${d.get('mid', 0):,.2f}</td>"
-        f"<td>{d.get('obi', 0):+.3f}</td><td>{d.get('funding_1h', 0)*100:+.4f}%</td>"
-        f"<td>{whales.get(c, 0):+.2f}</td></tr>"
-        for c, d in snap.items()
-    ) or "<tr><td colspan='5' style='color:#64748b'>Esperando snapshot Hyperliquid</td></tr>"
-
     closed_rows = "".join(
         f"<tr><td>{html.escape(str(t.get('symbol', '')))}</td>"
         f"<td>{html.escape(str(t.get('reason', '')))}</td>"
@@ -119,68 +165,156 @@ def render_html(payload: dict[str, Any]) -> str:
         for t in payload.get("closed_trades", [])[:15]
     ) or "<tr><td colspan='3' style='color:#64748b'>Aún no hay trades cerrados</td></tr>"
 
+    if active_meta["id"] == "meme_blowoff":
+        extra_card = (
+            f'<div class="card"><div class="lbl">Escáner Alt/Meme</div>'
+            f'<div class="val" style="font-size:15px">Candidatos: {len(watchlist)} | Pendientes: {len(pending_orders)}</div>'
+            f'<div style="color:#94a3b8;font-size:11px;margin-top:4px">Breakout Inicial + Short Agotamiento 15m</div></div>'
+        )
+        wl_rows = "".join(
+            f"<tr><td><b>{html.escape(str(w.get('coin')))}</b></td>"
+            f"<td style='color:{'#22c55e' if w.get('ret_24h_pct', 0)>=0 else '#ef4444'}'>{w.get('ret_24h_pct', 0):+.2f}%</td>"
+            f"<td>${w.get('day_vlm_m', 0):.1f}M</td><td>${w.get('oi_m', 0):.1f}M</td>"
+            f"<td>{w.get('funding_ann_pct', 0):+.1f}%</td></tr>"
+            for w in watchlist[:10]
+        ) or "<tr><td colspan='5' style='color:#64748b'>Esperando primer escaneo de 235 perps</td></tr>"
+        sig_rows = "".join(
+            f"<tr><td><b>{html.escape(str(s.get('coin')))}</b></td>"
+            f"<td>{html.escape(str(s.get('phase')))}</td>"
+            f"<td>{s.get('ret_48h_low', 0):+.1f}%</td>"
+            f"<td>{s.get('ret_6h_high', 0):+.1f}%</td>"
+            f"<td>{html.escape(str(s.get('reason', ''))[:80])}</td></tr>"
+            for s in signals_log[:10]
+        ) or "<tr><td colspan='5' style='color:#64748b'>Sin señales evaluadas aún</td></tr>"
+        right_top = f'<div class="card"><div class="lbl" style="margin-bottom:8px">Top Volátiles Hyperliquid (Alt/Meme)</div><table><tr><th>Par</th><th>24h</th><th>Vol</th><th>OI</th><th>Fund/a</th></tr>{wl_rows}</table></div>'
+        left_bottom = f'<div class="card"><div class="lbl" style="margin-bottom:8px">Evaluación Patrones 15m (Breakout / Blow-Off)</div><table><tr><th>Par</th><th>Fase</th><th>vs Min48h</th><th>vs Max6h</th><th>Detalle</th></tr>{sig_rows}</table></div>'
+    else:
+        extra_card = (
+            f'<div class="card"><div class="lbl">Gemini Free Tier</div><div class="val" style="font-size:17px">N1: {st.get("gemini_screener_calls", 0)}/120 | N2: {st.get("gemini_escalator_calls", 0)}/15</div></div>'
+            f'<div class="card"><div class="lbl">Cerebro RL + Bloque 2</div><div class="val" style="font-size:14px">{html.escape(str(brain.get("shielded_weights", "N/A")))}<br/><span style="color:#94a3b8;font-size:11px">LGBM={brain.get("lgbm_priors_active", False)} | BearShield={brain.get("bear_regime_shield", False)} | FnG={brain.get("fng_value", 50)} | Macro={brain.get("macro_risk_on_score", 0):+.3f}</span></div></div>'
+        )
+        mkt_rows = "".join(
+            f"<tr><td><b>{html.escape(c)}</b></td><td>${d.get('mid', 0):,.2f}</td>"
+            f"<td>{d.get('obi', 0):+.3f}</td><td>{d.get('funding_1h', 0)*100:+.4f}%</td>"
+            f"<td>{whales.get(c, 0):+.2f}</td></tr>"
+            for c, d in snap.items()
+        ) or "<tr><td colspan='5' style='color:#64748b'>Esperando snapshot Hyperliquid</td></tr>"
+        news_rows = "".join(
+            f"<tr><td>{html.escape(str(n.get('model', '')))}</td>"
+            f"<td><b>{n.get('severity', 0)}/10</b></td>"
+            f"<td>{html.escape(str(n.get('regime', '')))}</td>"
+            f"<td>{html.escape(str(n.get('title', '')))}</td></tr>"
+            for n in news[:10]
+        ) or "<tr><td colspan='4' style='color:#64748b'>Sin eventos de noticias evaluados todavía</td></tr>"
+        right_top = f'<div class="card"><div class="lbl" style="margin-bottom:8px">Hyperliquid L2 + Ballenas</div><table><tr><th>Par</th><th>Mid</th><th>OBI L2</th><th>Fund 1h</th><th>Whales</th></tr>{mkt_rows}</table></div>'
+        left_bottom = f'<div class="card"><div class="lbl" style="margin-bottom:8px">Radar Emocional Gemini (51+ Fuentes + Polymarket)</div><table><tr><th>Modelo</th><th>Sev</th><th>Régimen</th><th>Titular</th></tr>{news_rows}</table></div>'
+
     return f"""<!doctype html>
 <html lang="es">
 <head>
   <meta charset="utf-8"/>
   <meta http-equiv="refresh" content="30"/>
   <meta name="viewport" content="width=device-width,initial-scale=1"/>
-  <title>THERMOS — Fase 2 Paper Trading</title>
+  <title>THERMOS — Multi-Estrategia</title>
   <style>
-    body{{font-family:system-ui,-apple-system,sans-serif;background:#060b16;color:#e2e8f0;margin:0;padding:20px}}
-    .wrap{{max-width:1160px;margin:0 auto}}
-    .grid{{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:12px;margin-bottom:18px}}
+    *{{box-sizing:border-box}}
+    body{{font-family:system-ui,-apple-system,sans-serif;background:#060b16;color:#e2e8f0;margin:0}}
+    .layout{{display:flex;min-height:100vh}}
+    .sidebar{{width:290px;background:#0b1220;border-right:1px solid #1e293b;padding:18px;flex-shrink:0}}
+    .brand{{font-size:18px;font-weight:800;letter-spacing:.5px;margin-bottom:4px}}
+    .brand-sub{{font-size:12px;color:#64748b;margin-bottom:16px}}
+    .strat-item{{display:block;text-decoration:none;color:inherit;background:#0f172a;border:1px solid #1e293b;border-radius:10px;padding:11px;margin-bottom:10px}}
+    .strat-item.active{{border-color:#38bdf8;background:#111c33}}
+    .badge{{font-size:10px;padding:2px 7px;border-radius:999px;font-weight:700;white-space:nowrap}}
+    .badge.paper{{background:#1e3a8a;color:#93c5fd}}
+    .badge.live{{background:#14532d;color:#86efac}}
+    .main{{flex:1;padding:20px;max-width:1180px}}
+    .grid{{display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:12px;margin-bottom:16px}}
     .card{{background:#0f172a;border:1px solid #1e293b;border-radius:12px;padding:14px}}
-    .lbl{{font-size:12px;color:#94a3b8;text-transform:uppercase}}
-    .val{{font-size:24px;font-weight:700;margin-top:4px}}
-    table{{width:100%;border-collapse:collapse;font-size:13px}}
-    th,td{{text-align:left;padding:8px;border-bottom:1px solid #1e293b}}
+    .lbl{{font-size:11px;color:#94a3b8;text-transform:uppercase;letter-spacing:.4px}}
+    .val{{font-size:22px;font-weight:700;margin-top:4px}}
+    table{{width:100%;border-collapse:collapse;font-size:12.5px}}
+    th,td{{text-align:left;padding:7px;border-bottom:1px solid #1e293b}}
     th{{color:#94a3b8;font-weight:600}}
-    h1{{margin:0 0 6px;font-size:22px}}
-    .sub{{color:#94a3b8;font-size:13px;margin-bottom:18px}}
+    h1{{margin:0;font-size:21px;display:flex;align-items:center;gap:10px;flex-wrap:wrap}}
+    .sub{{color:#94a3b8;font-size:12.5px;margin:6px 0 16px}}
     .two{{display:grid;grid-template-columns:1fr 1fr;gap:14px}}
-    @media(max-width:850px){{.two{{grid-template-columns:1fr}}}}
+    @media(max-width:900px){{.layout{{flex-direction:column}}.sidebar{{width:100%;border-right:0;border-bottom:1px solid #1e293b}}.two{{grid-template-columns:1fr}}}}
   </style>
 </head>
 <body>
-<div class="wrap">
-  <h1>THERMOS — Fase 2 Paper Trading ($50 USDC Virtuales)</h1>
-  <div class="sub">Última actualización UTC: {html.escape(str(st.get('ts_utc', 'N/A')))} | Ciclos: {payload.get('total_cycles', 0)} | Auto-refresh 30s</div>
+<div class="layout">
+  <aside class="sidebar">
+    <div class="brand">THERMOS</div>
+    <div class="brand-sub">Selector de Estrategias (24/7)</div>
+    {sidebar_html}
+  </aside>
+  <main class="main">
+    <h1>{html.escape(active_meta['name'])} {_mode_badge(active_meta.get('mode', 'PAPER'))}</h1>
+    <div class="sub">{html.escape(active_meta.get('description', ''))} | Última UTC: {html.escape(str(st.get('ts_utc', 'N/A')))} | Ciclos: {payload.get('total_cycles', 0)}</div>
 
-  <div class="grid">
-    <div class="card"><div class="lbl">Equity Actual</div><div class="val">${eq:.2f} <span style="font-size:14px;color:{'#22c55e' if pnl_pct>=0 else '#ef4444'}">({pnl_pct:+.2f}%)</span></div></div>
-    <div class="card"><div class="lbl">Drawdown Actual</div><div class="val">{dd_pct:.2f}%</div></div>
-    <div class="card"><div class="lbl">Progreso Fase 2</div><div class="val">{trades_closed} / 15-20 trades</div></div>
-    <div class="card"><div class="lbl">Gemini Free Tier</div><div class="val" style="font-size:18px">N1: {st.get('gemini_screener_calls', 0)}/120 | N2: {st.get('gemini_escalator_calls', 0)}/15</div></div>
-    <div class="card"><div class="lbl">Cerebro RL + Bloque 2</div><div class="val" style="font-size:14px">{html.escape(str(brain.get('shielded_weights', 'N/A')))}<br/><span style="color:#94a3b8;font-size:11px">LGBM={brain.get('lgbm_priors_active', False)} | BearShield={brain.get('bear_regime_shield', False)} | FnG={brain.get('fng_value', 50)} | Macro={brain.get('macro_risk_on_score', 0):+.3f}</span></div></div>
-  </div>
+    <div class="grid">
+      <div class="card"><div class="lbl">Equity Actual</div><div class="val">${eq:.2f} <span style="font-size:14px;color:{'#22c55e' if pnl_pct>=0 else '#ef4444'}">({pnl_pct:+.2f}%)</span></div></div>
+      <div class="card"><div class="lbl">Drawdown Actual</div><div class="val">{dd_pct:.2f}%</div></div>
+      <div class="card"><div class="lbl">Trades Cerrados</div><div class="val">{trades_closed}</div></div>
+      {extra_card}
+    </div>
 
-  <div class="card" style="margin-bottom:16px"><div class="lbl" style="margin-bottom:8px">Curva de Equity</div>{chart}</div>
+    <div class="card" style="margin-bottom:14px"><div class="lbl" style="margin-bottom:8px">Curva de Equity</div>{chart}</div>
 
-  <div class="two">
-    <div class="card"><div class="lbl" style="margin-bottom:8px">Posiciones Abiertas</div><table><tr><th>Par</th><th>Dir</th><th>Entrada</th><th>Nocional</th><th>SL</th><th>TP</th><th>uPnL</th></tr>{pos_rows}</table></div>
-    <div class="card"><div class="lbl" style="margin-bottom:8px">Hyperliquid L2 + Ballenas</div><table><tr><th>Par</th><th>Mid</th><th>OBI L2</th><th>Fund 1h</th><th>Whales</th></tr>{mkt_rows}</table></div>
-  </div>
+    <div class="two">
+      <div class="card"><div class="lbl" style="margin-bottom:8px">Posiciones Abiertas</div><table><tr><th>Par</th><th>Dir</th><th>Entrada</th><th>Nocional</th><th>SL</th><th>TP</th><th>uPnL</th></tr>{pos_rows}</table></div>
+      {right_top}
+    </div>
 
-  <div class="two" style="margin-top:14px">
-    <div class="card"><div class="lbl" style="margin-bottom:8px">Radar Emocional Gemini (51+ Fuentes + Polymarket)</div><table><tr><th>Modelo</th><th>Sev</th><th>Régimen</th><th>Titular</th></tr>{news_rows}</table></div>
-    <div class="card"><div class="lbl" style="margin-bottom:8px">Últimos Trades Cerrados</div><table><tr><th>Par</th><th>Motivo</th><th>PnL Neto</th></tr>{closed_rows}</table></div>
-  </div>
+    <div class="two" style="margin-top:14px">
+      {left_bottom}
+      <div class="card"><div class="lbl" style="margin-bottom:8px">Últimos Trades Cerrados</div><table><tr><th>Par</th><th>Motivo</th><th>PnL Neto</th></tr>{closed_rows}</table></div>
+    </div>
+  </main>
 </div>
 </body>
 </html>"""
 
 
-def make_handler(data_dir: Path):
+def make_handler(registry_path: Path = DEFAULT_REGISTRY_PATH):
     class DashboardHandler(BaseHTTPRequestHandler):
         def do_GET(self) -> None:
-            payload = load_dashboard_payload(data_dir=data_dir)
-            if self.path.startswith("/api/status"):
-                body = json.dumps(payload, indent=2).encode("utf-8")
+            parsed = urlparse(self.path)
+            qs = parse_qs(parsed.query)
+            strategies = load_strategies_registry(registry_path)
+            strat_map = {s["id"]: s for s in strategies}
+            active_id = qs.get("strategy", [strategies[0]["id"]])[0]
+            if active_id not in strat_map:
+                active_id = strategies[0]["id"]
+
+            if parsed.path.startswith("/api/strategies"):
+                body = json.dumps(strategies, indent=2).encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json; charset=utf-8")
+            elif parsed.path.startswith("/api/status"):
+                payload = load_dashboard_payload(Path(strat_map[active_id]["data_dir"]))
+                body = json.dumps({"strategy": strat_map[active_id], **payload}, indent=2).encode("utf-8")
                 self.send_response(200)
                 self.send_header("Content-Type", "application/json; charset=utf-8")
             else:
-                body = render_html(payload).encode("utf-8")
+                summaries: dict[str, dict[str, Any]] = {}
+                active_payload: dict[str, Any] = {}
+                for s in strategies:
+                    p = load_dashboard_payload(Path(s["data_dir"]))
+                    st = p.get("state") or {}
+                    summaries[s["id"]] = {
+                        "equity_usd": st.get("equity_usd", s.get("initial_equity_usd", 50.0)),
+                        "open_positions_count": len(st.get("open_positions") or []),
+                    }
+                    if s["id"] == active_id:
+                        active_payload = p
+                body = render_html(
+                    active_payload,
+                    strategies=strategies,
+                    active_strategy_id=active_id,
+                    summaries=summaries,
+                ).encode("utf-8")
                 self.send_response(200)
                 self.send_header("Content-Type", "text/html; charset=utf-8")
             self.send_header("Content-Length", str(len(body)))
@@ -194,14 +328,14 @@ def make_handler(data_dir: Path):
 
 
 def main() -> None:
-    p = argparse.ArgumentParser(description="THERMOS Phase 2 Web Dashboard")
+    p = argparse.ArgumentParser(description="THERMOS Multi-Strategy Web Dashboard")
     p.add_argument("--host", default="0.0.0.0")
     p.add_argument("--port", type=int, default=8501)
-    p.add_argument("--data-dir", default="artifacts/phase2_shadow")
+    p.add_argument("--registry", default=str(DEFAULT_REGISTRY_PATH))
     args = p.parse_args()
 
-    srv = ThreadingHTTPServer((args.host, args.port), make_handler(Path(args.data_dir)))
-    print(f"THERMOS Dashboard escuchando en http://{args.host}:{args.port}", flush=True)
+    srv = ThreadingHTTPServer((args.host, args.port), make_handler(Path(args.registry)))
+    print(f"THERMOS Multi-Strategy Dashboard escuchando en http://{args.host}:{args.port}", flush=True)
     srv.serve_forever()
 
 

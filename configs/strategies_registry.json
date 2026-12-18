@@ -1,0 +1,18 @@
+[
+  {
+    "id": "core_rl",
+    "name": "S01 — Core RL (BTC/ETH/SOL)",
+    "mode": "PAPER",
+    "initial_equity_usd": 50.0,
+    "data_dir": "artifacts/phase2_shadow",
+    "description": "QR-SAC v3 (5 seeds) + LightGBM + Escudo BTC + Bloque 2 + Radar Gemini"
+  },
+  {
+    "id": "meme_blowoff",
+    "name": "S02 — Alt/Meme Blow-Off & Vol",
+    "mode": "PAPER",
+    "initial_equity_usd": 50.0,
+    "data_dir": "artifacts/strategies/meme_blowoff",
+    "description": "Escáner 235 perps Hyperliquid: Breakout inicial + Short tras agotamiento post-pico"
+  }
+]
