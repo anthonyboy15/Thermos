@@ -15,6 +15,10 @@ from thermos.data_contract.collectors_whales_macro import compute_macro_event_bl
 from thermos.features.quant_factors_4h import QUANT_4H_V2_FEATURE_COLS, build_4h_quant_panel_v2
 from thermos.rl.qrsac_v3 import META_BASE_FEATURE_NAMES, AsymmetricLeverageActor, clip_asymmetric_weights
 from thermos.signals.portfolio_fusion import Block1RiskConfig, apply_vol_target_and_dd_brake
+from thermos.strategies.regime_orchestrator import (
+    compute_bear_specialist_weights_np,
+    compute_regime_probabilities_np,
+)
 
 HYPERLIQUID_INFO_URL = "https://api.hyperliquid.xyz/info"
 DERIBIT_DVOL_URL = "https://www.deribit.com/api/v2/public/get_volatility_index_data"
@@ -337,64 +341,74 @@ class LiveQRSACv3Brain:
                 preds.append(w_seed)
 
         w_ens = torch.stack(preds, dim=0).mean(dim=0)
-        cfg = Block1RiskConfig()
-        w_vol = apply_vol_target_and_dd_brake(w_ens, rvol_vals, dd_t.squeeze(-1), cfg)
+        fng_val = float(b2.get("fng_value", 50.0))
+
+        # Orquestador Multi-Régimen S01 (auditado Walk-Forward 2024-2026):
+        # - BULL: QR-SAC v3 (5 seeds) con Escudo de Régimen BTC (SHIELD_B)
+        # - BEAR: Especialista bajista estructural (solo cuando BTC < SMA120-2% y < SMA300-1%, con anti-squeeze/capitulación)
+        # - RANGE: Defensa / Cash (mean-reversion 4h descartada tras dar -24.9% OOS)
+        btc_sma120 = float(rows_sorted[0].get("btc_dist_sma120", 0.0) or 0.0)
+        btc_sma300 = float(rows_sorted[0].get("btc_dist_sma300", 0.0) or 0.0)
+        btc_adx = float(rows_sorted[0].get("adx_norm_14b", 0.22) or 0.22)
+        bear_regime = (btc_sma120 < 0.0) and (btc_sma300 < 0.0)
+
+        w_bull_arr = w_ens[0].numpy().astype(np.float32)
+        w_sb_arr = np.where((bear_regime) & (w_bull_arr > 0.0), 0.0, w_bull_arr)
+
+        w_bear_arr = compute_bear_specialist_weights_np(
+            dist_sma120=np.array([float(r.get("dist_sma120", 0.0) or 0.0) for r in rows_sorted], dtype=np.float32),
+            dist_sma300=np.array([float(r.get("dist_sma300", 0.0) or 0.0) for r in rows_sorted], dtype=np.float32),
+            ret_18b=np.array([float(r.get("ret_18b", 0.0) or 0.0) for r in rows_sorted], dtype=np.float32),
+            ret_42b=np.array([float(r.get("ret_42b", 0.0) or 0.0) for r in rows_sorted], dtype=np.float32),
+            vwap_dist_6b=np.array([float(r.get("vwap_dist_6b", 0.0) or 0.0) for r in rows_sorted], dtype=np.float32),
+            rsi_norm_30b=np.array([float(r.get("rsi_norm_30b", 0.5) or 0.5) for r in rows_sorted], dtype=np.float32),
+            z_funding_180b=np.array([float(r.get("z_funding_180b", 0.0) or 0.0) for r in rows_sorted], dtype=np.float32),
+            obv_roc_20b=np.array([float(r.get("obv_roc_20b", 0.0) or 0.0) for r in rows_sorted], dtype=np.float32),
+            btc_dist_sma120=btc_sma120,
+            btc_dist_sma300=btc_sma300,
+            fng_value=fng_val,
+            max_short_weight=0.75,
+        )
+        bear_short_activated = bool(np.any(w_bear_arr < 0.0))
+
+        # Combinación neta (evita doble comisión) + Vol-Target/DD brake unificado (vt=0.55 ganador OOS)
+        w_combo = torch.tensor([w_sb_arr + w_bear_arr], dtype=torch.float32)
+        cfg_vt = Block1RiskConfig(
+            target_ann_vol=0.55,
+            vol_scale_min=0.45,
+            vol_scale_max=1.35,
+            dd_brake_start=0.05,
+            dd_brake_full=0.14,
+            dd_brake_min_scale=0.30,
+        )
+        w_shielded = apply_vol_target_and_dd_brake(w_combo, rvol_vals, dd_t.squeeze(-1), cfg_vt)
 
         # Moduladores Bloque 2 (Fear & Greed + Macro ETFs + Ballenas Hyperliquid)
-        fng_val = float(b2.get("fng_value", 50.0))
         if fng_val >= 78.0:
-            w_vol = torch.where(w_vol > 0.0, w_vol * 0.85, w_vol)
+            w_shielded = torch.where(w_shielded > 0.0, w_shielded * 0.85, w_shielded)
         elif fng_val <= 22.0:
-            w_vol = torch.where(w_vol < 0.0, w_vol * 0.75, w_vol)
+            w_shielded = torch.where(w_shielded < 0.0, w_shielded * 0.75, w_shielded)
 
         macro_score = float(b2.get("macro_risk_on_score", 0.0))
         if macro_score <= -0.04:
-            w_vol = torch.where(w_vol > 0.0, w_vol * 0.80, w_vol)
+            w_shielded = torch.where(w_shielded > 0.0, w_shielded * 0.80, w_shielded)
         elif macro_score >= 0.04:
-            w_vol = torch.where(w_vol < 0.0, w_vol * 0.80, w_vol)
+            w_shielded = torch.where(w_shielded < 0.0, w_shielded * 0.80, w_shielded)
 
         if hl_whales:
-            w_list = w_vol[0].tolist()
+            w_list = w_shielded[0].tolist()
             for idx, coin in enumerate(("BTC", "ETH", "SOL")):
                 wh = float(hl_whales.get(coin, 0.0) or 0.0)
                 if abs(wh) >= 0.35 and w_list[idx] != 0.0:
                     w_list[idx] *= 1.10 if (w_list[idx] * wh > 0.0) else 0.85
-            w_vol = clip_asymmetric_weights(
+            w_shielded = clip_asymmetric_weights(
                 torch.tensor([w_list], dtype=torch.float32),
-                max_long=cfg.max_long,
-                max_short=cfg.max_short,
-                max_leverage=cfg.max_leverage,
+                max_long=cfg_vt.max_long,
+                max_short=cfg_vt.max_short,
+                max_leverage=cfg_vt.max_leverage,
             )
 
-        # Escudo de Régimen BTC (SHIELD_B) + Operación Short Activa en Mercado Bajista:
-        # 1) Si BTC < SMA120 y BTC < SMA300: bloquea Longs para evitar atraparse en caídas estructurales.
-        # 2) En lugar de quedarse muerto en [0,0,0], habilita Shorts tácticos controlados cuando
-        #    LightGBM (6b y 18b) + tendencia (dist_sma120 < -3%) confirman bajista y NO hay capitulación extrema (FnG >= 18).
-        btc_sma120 = float(rows_sorted[0].get("btc_dist_sma120", 0.0) or 0.0)
-        btc_sma300 = float(rows_sorted[0].get("btc_dist_sma300", 0.0) or 0.0)
-        bear_regime = (btc_sma120 < 0.0) and (btc_sma300 < 0.0)
-        bear_short_activated = False
-        if bear_regime:
-            w_sh = torch.where(w_vol > 0.0, torch.zeros_like(w_vol), w_vol)
-            if lgbm_active and fng_val >= 18.0:
-                w_list = w_sh[0].tolist()
-                for idx in range(3):
-                    p6_i = float(priors_2[idx, 0])
-                    p18_i = float(priors_2[idx, 1])
-                    d120_i = float(rows_sorted[idx].get("dist_sma120", 0.0) or 0.0)
-                    if w_list[idx] == 0.0 and p6_i < -0.0005 and p18_i < -0.0020 and d120_i < -0.03:
-                        w_list[idx] = -float(np.clip(0.28 + 15.0 * abs(p18_i), 0.25, 0.55))
-                        bear_short_activated = True
-                w_shielded = clip_asymmetric_weights(
-                    torch.tensor([w_list], dtype=torch.float32),
-                    max_long=cfg.max_long,
-                    max_short=cfg.max_short,
-                    max_leverage=cfg.max_leverage,
-                )
-            else:
-                w_shielded = w_sh
-        else:
-            w_shielded = w_vol
+        reg = compute_regime_probabilities_np(btc_sma120, btc_sma300, btc_adx)
 
         meta = {
             "n_seeds": len(self.actors),
@@ -404,6 +418,12 @@ class LiveQRSACv3Brain:
             "bar_4h_id": int(rows_sorted[0]["bar_4h_id"]),
             "btc_dist_sma120": round(btc_sma120, 4),
             "btc_dist_sma300": round(btc_sma300, 4),
+            "regime_label": reg.label,
+            "p_bull": reg.p_bull,
+            "p_range": reg.p_range,
+            "p_bear": reg.p_bear,
+            "w_bull_specialist": [round(float(x), 4) for x in w_sb_arr.tolist()],
+            "w_bear_specialist": [round(float(x), 4) for x in w_bear_arr.tolist()],
             "bear_regime_shield": bear_regime,
             "bear_short_activated": bear_short_activated,
             "rvol_60b_mean": round(float(vol_reg.item()), 4),

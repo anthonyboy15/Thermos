@@ -191,7 +191,7 @@ def render_html(
     else:
         extra_card = (
             f'<div class="card"><div class="lbl">Gemini Free Tier</div><div class="val" style="font-size:17px">N1: {st.get("gemini_screener_calls", 0)}/120 | N2: {st.get("gemini_escalator_calls", 0)}/15</div></div>'
-            f'<div class="card"><div class="lbl">Cerebro RL + Bloque 2</div><div class="val" style="font-size:14px">{html.escape(str(brain.get("shielded_weights", "N/A")))}<br/><span style="color:#94a3b8;font-size:11px">LGBM={brain.get("lgbm_priors_active", False)} | BearShield={brain.get("bear_regime_shield", False)} | FnG={brain.get("fng_value", 50)} | Macro={brain.get("macro_risk_on_score", 0):+.3f}</span></div></div>'
+            f'<div class="card"><div class="lbl">Orquestador S01 ({html.escape(str(brain.get("regime_label", "WAIT")))})</div><div class="val" style="font-size:13.5px">{html.escape(str(brain.get("shielded_weights", "N/A")))}<br/><span style="color:#94a3b8;font-size:11px">Bull {float(brain.get("p_bull",0))*100:.0f}% · Def {float(brain.get("p_range",0))*100:.0f}% · Bear {float(brain.get("p_bear",0))*100:.0f}% | FnG={brain.get("fng_value", 50)}</span></div></div>'
         )
         mkt_rows = "".join(
             f"<tr><td><b>{html.escape(c)}</b></td><td>${d.get('mid', 0):,.2f}</td>"

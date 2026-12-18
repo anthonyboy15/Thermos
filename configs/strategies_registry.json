@@ -1,11 +1,11 @@
 [
   {
     "id": "core_rl",
-    "name": "S01 — Core RL (BTC/ETH/SOL)",
+    "name": "S01 — Master Multi-Régimen",
     "mode": "PAPER",
     "initial_equity_usd": 100.0,
     "data_dir": "artifacts/phase2_shadow",
-    "description": "QR-SAC v3 (5 seeds) + LightGBM + Escudo BTC + Bloque 2 + Radar Gemini"
+    "description": "Orquestador (BULL QR-SAC v3 + BEAR Estructural + RANGE Defensa) + Bloque 2 + Gemini"
   },
   {
     "id": "meme_blowoff",
