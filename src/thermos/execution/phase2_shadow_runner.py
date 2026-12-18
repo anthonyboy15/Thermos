@@ -205,8 +205,8 @@ class Phase2ShadowRunner:
                     direction=direction,
                     size_contracts=sz,
                     fill_price=lim_px,
-                    stop_loss_pct=0.04,
-                    take_profit_pct=0.08,
+                    stop_loss_pct=0.08,
+                    take_profit_pct=0.16,
                     ts_ms=ts_ms,
                     holding_max_hours=48,
                     is_maker=True,
@@ -222,8 +222,8 @@ class Phase2ShadowRunner:
                     direction=direction,
                     size_contracts=sz,
                     fill_price=exec_px,
-                    stop_loss_pct=0.04,
-                    take_profit_pct=0.08,
+                    stop_loss_pct=0.08,
+                    take_profit_pct=0.16,
                     ts_ms=ts_ms,
                     holding_max_hours=48,
                     is_maker=False,
@@ -316,18 +316,7 @@ class Phase2ShadowRunner:
                 )
                 exit_px = pos.stop_loss_price if hit_sl else (pos.take_profit_price if hit_tp else mid)
                 closed_events.append(self.engine.close_position(coin, exit_px, ts_ms, reason, is_maker=(hit_tp and not hit_sl)))
-            else:
-                # Trailing SL dinámico usando ATR 15m real (con suelo de 0.4% del precio)
-                atr_px = max(atr_15, mid * 0.004) if atr_15 > 0.0 else (pos.entry_price * 0.015)
-                new_sl = self.oms.compute_trailing_sl_update(
-                    is_buy=(pos.direction == 1),
-                    entry_px=pos.entry_price,
-                    current_px=mid,
-                    current_sl_px=pos.stop_loss_price,
-                    atr_px=atr_px,
-                )
-                if new_sl is not None:
-                    pos.stop_loss_price = new_sl
+            # Sin trailing stop estrecho (1.5x ATR demostró destruir retorno de $132 a $90 por mechas 1h)
 
         if strategic_weights is not None:
             w_base = strategic_weights
@@ -395,8 +384,8 @@ class Phase2ShadowRunner:
                 vol_imb_15 = 0.5 * float(c15.get(coin, {}).get("vol_imb_15m", 0.0)) + 0.5 * (2.0 * hl_tbr - 1.0)
                 off_bps = select_calibrated_maker_offset_bps(is_buy=is_buy, volume_imbalance=vol_imb_15, l2_obi=snap[coin]["obi"])
                 lim_px = round_price_sigfigs(mid * (1.0 - off_bps / 10_000.0) if is_buy else mid * (1.0 + off_bps / 10_000.0))
-                sl_px = round_price_sigfigs(lim_px * (0.96 if is_buy else 1.04))
-                tp_px = round_price_sigfigs(lim_px * (1.08 if is_buy else 0.92))
+                sl_px = round_price_sigfigs(lim_px * (0.92 if is_buy else 1.08))
+                tp_px = round_price_sigfigs(lim_px * (1.16 if is_buy else 0.84))
                 sz = round(notional / lim_px, 4)
                 plan = self.oms.build_maker_first_rebalance_plan(
                     coin=coin,
@@ -423,8 +412,8 @@ class Phase2ShadowRunner:
                         direction=1 if is_buy else -1,
                         size_contracts=sz,
                         fill_price=lim_px,
-                        stop_loss_pct=0.04,
-                        take_profit_pct=0.08,
+                        stop_loss_pct=0.08,
+                        take_profit_pct=0.16,
                         ts_ms=ts_ms,
                         holding_max_hours=48,
                         is_maker=True,

@@ -5,7 +5,7 @@
     "mode": "PAPER",
     "initial_equity_usd": 100.0,
     "data_dir": "artifacts/phase2_shadow",
-    "description": "Orquestador (BULL QR-SAC v3 + BEAR Estructural + RANGE Defensa) + Bloque 2 + Gemini"
+    "description": "Orquestador (BULL QR-SAC v3 + BEAR Estructural + RANGE Defensa) + SL 8% + Gemini"
   },
   {
     "id": "meme_blowoff",
@@ -14,5 +14,21 @@
     "initial_equity_usd": 100.0,
     "data_dir": "artifacts/strategies/meme_blowoff",
     "description": "Escáner 235 perps Hyperliquid: Breakout inicial + Short tras agotamiento post-pico"
+  },
+  {
+    "id": "market_neutral_ls",
+    "name": "S03 — Momentum Market-Neutral",
+    "mode": "PAPER",
+    "initial_equity_usd": 100.0,
+    "data_dir": "artifacts/strategies/market_neutral_ls",
+    "description": "Dollar-Neutral (beta~0): Long Top-2 fuertes / Short Bottom-2 débiles, rebalance 24h"
+  },
+  {
+    "id": "funding_extreme",
+    "name": "S04 — Funding & Basis Extremo",
+    "mode": "PAPER",
+    "initial_equity_usd": 100.0,
+    "data_dir": "artifacts/strategies/funding_extreme",
+    "description": "Escáner 235 perps: anomalías |funding/año| >= 45% (squeezes y carry extremo)"
   }
 ]

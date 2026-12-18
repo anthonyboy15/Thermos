@@ -188,6 +188,38 @@ def render_html(
         ) or "<tr><td colspan='5' style='color:#64748b'>Sin señales evaluadas aún</td></tr>"
         right_top = f'<div class="card"><div class="lbl" style="margin-bottom:8px">Top Volátiles Hyperliquid (Alt/Meme)</div><table><tr><th>Par</th><th>24h</th><th>Vol</th><th>OI</th><th>Fund/a</th></tr>{wl_rows}</table></div>'
         left_bottom = f'<div class="card"><div class="lbl" style="margin-bottom:8px">Evaluación Patrones 15m (Breakout / Blow-Off)</div><table><tr><th>Par</th><th>Fase</th><th>vs Min48h</th><th>vs Max6h</th><th>Detalle</th></tr>{sig_rows}</table></div>'
+    elif active_meta["id"] == "market_neutral_ls":
+        extra_card = (
+            f'<div class="card"><div class="lbl">Exposición Market-Neutral</div>'
+            f'<div class="val" style="font-size:15px">Pares rankeados: {len(watchlist)}</div>'
+            f'<div style="color:#94a3b8;font-size:11px;margin-top:4px">Long Top-2 / Short Bottom-2 · Rebalance 24h</div></div>'
+        )
+        wl_rows = "".join(
+            f"<tr><td><b>{html.escape(str(w.get('coin')))}</b></td>"
+            f"<td><b>{w.get('score', 0):+.2f}</b></td>"
+            f"<td style='color:{'#22c55e' if w.get('ret_24h_pct', 0)>=0 else '#ef4444'}'>{w.get('ret_24h_pct', 0):+.2f}%</td>"
+            f"<td>{w.get('ret_72h_pct', 0):+.2f}%</td>"
+            f"<td>${w.get('day_vlm_m', 0):.1f}M</td></tr>"
+            for w in watchlist[:10]
+        ) or "<tr><td colspan='5' style='color:#64748b'>Esperando ranking 1h Hyperliquid</td></tr>"
+        right_top = f'<div class="card"><div class="lbl" style="margin-bottom:8px">Ranking Momentum Risk-Adjusted</div><table><tr><th>Par</th><th>Score</th><th>24h</th><th>72h</th><th>Vol</th></tr>{wl_rows}</table></div>'
+        left_bottom = '<div class="card"><div class="lbl" style="margin-bottom:8px">Regla de Riesgo S03</div><div style="font-size:13px;color:#94a3b8">Beta ~ 0 respecto a BTC: $14 Long en las 2 altcoins más fuertes + $14 Short en las 2 más débiles. SL protector 8% por pata.</div></div>'
+    elif active_meta["id"] == "funding_extreme":
+        extra_card = (
+            f'<div class="card"><div class="lbl">Anomalías Detectadas</div>'
+            f'<div class="val" style="font-size:15px">|Fund/año| >= 45%: {len(watchlist)}</div>'
+            f'<div style="color:#94a3b8;font-size:11px;margin-top:4px">SL 6% · TP 12% · Cierra si |Fund| &lt; 10%</div></div>'
+        )
+        wl_rows = "".join(
+            f"<tr><td><b>{html.escape(str(w.get('coin')))}</b></td>"
+            f"<td>{html.escape(str(w.get('signal', '')))}</td>"
+            f"<td style='color:{'#22c55e' if w.get('ann_funding_pct', 0)<0 else '#f59e0b'}'><b>{w.get('ann_funding_pct', 0):+.1f}%</b></td>"
+            f"<td>{w.get('basis_bps', 0):+.1f} bps</td>"
+            f"<td>${w.get('day_vlm_m', 0):.1f}M</td></tr>"
+            for w in watchlist[:10]
+        ) or "<tr><td colspan='5' style='color:#64748b'>Sin anomalías &gt;=45%/año en este ciclo</td></tr>"
+        right_top = f'<div class="card"><div class="lbl" style="margin-bottom:8px">Radar Funding / Basis Extremo</div><table><tr><th>Par</th><th>Señal</th><th>Fund/año</th><th>Basis</th><th>Vol</th></tr>{wl_rows}</table></div>'
+        left_bottom = '<div class="card"><div class="lbl" style="margin-bottom:8px">Regla de Riesgo S04</div><div style="font-size:13px;color:#94a3b8">Opera solo cuando el funding anualizado supera ±45% con liquidez verificada (Vol >= $3M, OI >= $1M) para cobrar tasa y capturar squeezes.</div></div>'
     else:
         extra_card = (
             f'<div class="card"><div class="lbl">Gemini Free Tier</div><div class="val" style="font-size:17px">N1: {st.get("gemini_screener_calls", 0)}/120 | N2: {st.get("gemini_escalator_calls", 0)}/15</div></div>'
