@@ -307,8 +307,13 @@ class Phase2ShadowRunner:
             bleed = self.oms.should_trigger_funding_bleed_exit(
                 self.funding_history_4h[coin], is_long=(pos.direction == 1)
             )
-            if hit_sl or hit_tp or bleed:
-                reason = "STOP_LOSS" if hit_sl else ("TAKE_PROFIT" if hit_tp else "FUNDING_BLEED")
+            expired_hold = ts_ms >= pos.max_hold_ts_ms
+            if hit_sl or hit_tp or bleed or expired_hold:
+                reason = (
+                    "STOP_LOSS"
+                    if hit_sl
+                    else ("TAKE_PROFIT" if hit_tp else ("FUNDING_BLEED" if bleed else "MAX_HOLD_48H"))
+                )
                 exit_px = pos.stop_loss_price if hit_sl else (pos.take_profit_price if hit_tp else mid)
                 closed_events.append(self.engine.close_position(coin, exit_px, ts_ms, reason, is_maker=(hit_tp and not hit_sl)))
             else:
