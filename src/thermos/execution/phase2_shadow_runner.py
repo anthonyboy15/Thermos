@@ -28,6 +28,7 @@ from thermos.nlp_sensor.deepseek_radar import (
 from thermos.nlp_sensor.event_clusterer import NewsEventCluster, cluster_news_events
 from thermos.nlp_sensor.news_sources import fetch_all_tier_feeds, fetch_polymarket_signals
 from thermos.risk.circuit_breakers import CircuitBreakerMonitor, RiskAccountState
+from thermos.rl.live_inference import LiveQRSACv3Brain
 from thermos.signals.portfolio_fusion import concentrate_for_min_notional
 
 COINS = ("BTC", "ETH", "SOL")
@@ -83,6 +84,8 @@ class Phase2ShadowRunner:
         out_dir: Path = Path("artifacts/phase2_shadow"),
         initial_equity_usd: float = 50.0,
         dry_run_llm: bool = False,
+        use_live_brain: bool = True,
+        ckpt_dir: Path = Path("artifacts/qrsac_v3_run1"),
     ) -> None:
         self.out_dir = out_dir
         self.out_dir.mkdir(parents=True, exist_ok=True)
@@ -100,11 +103,21 @@ class Phase2ShadowRunner:
         self.circuit_breaker = CircuitBreakerMonitor()
         self.radar = DeepSeekNewsRadar(max_daily_calls=120, max_escalator_calls=15)
         self.dry_run_llm = bool(dry_run_llm)
+        self.brain: LiveQRSACv3Brain | None = None
+        if use_live_brain and ckpt_dir.exists():
+            try:
+                self.brain = LiveQRSACv3Brain(ckpt_dir=ckpt_dir)
+            except Exception:
+                self.brain = None
 
         self.seen_cluster_ids: set[str] = set()
         self.recent_assessments: list[tuple[NewsEventCluster, NewsClusterAssessment]] = []
         self.last_funding_hour: int | None = None
-        self.last_rebalance_day: int | None = None
+        self.last_rebalance_bar_4h: int | None = None
+        self.last_brain_bar_4h: int | None = None
+        self.cached_brain_weights: torch.Tensor | None = None
+        self.cached_brain_meta: dict[str, Any] = {}
+        self.total_trades_closed: int = 0
         self.funding_history_4h: dict[str, list[float]] = {c: [] for c in COINS}
 
     def run_cycle(
@@ -119,7 +132,7 @@ class Phase2ShadowRunner:
         ts_ms = now_ts_ms or int(datetime.now(timezone.utc).timestamp() * 1000)
         dt = datetime.fromtimestamp(ts_ms / 1000, tz=timezone.utc)
         cur_hour = ts_ms // 3_600_000
-        cur_day = ts_ms // 86_400_000
+        cur_bar_4h = ts_ms // 14_400_000
 
         snap = hl_snap if hl_snap is not None else fetch_hl_live_snapshot()
         if hl_whales is None:
@@ -181,7 +194,37 @@ class Phase2ShadowRunner:
                 if new_sl is not None:
                     pos.stop_loss_price = new_sl
 
-        w_base = strategic_weights if strategic_weights is not None else torch.zeros((1, 3), dtype=torch.float32)
+        if strategic_weights is not None:
+            w_base = strategic_weights
+            brain_meta = {"source": "explicit_override"}
+        elif self.brain is not None:
+            if self.last_brain_bar_4h != cur_bar_4h or self.cached_brain_weights is None:
+                try:
+                    cur_w = [
+                        (self.engine.positions[c].size_contracts * self.engine.positions[c].entry_price * self.engine.positions[c].direction)
+                        / max(self.engine.equity_usd, 1e-6)
+                        if c in self.engine.positions
+                        else 0.0
+                        for c in COINS
+                    ]
+                    peak = max(self.risk_state.peak_equity_usd, self.engine.equity_usd, 1e-6)
+                    cur_dd = max(0.0, (peak - self.engine.equity_usd) / peak)
+                    w_pred, b_meta = self.brain.predict_weights(
+                        current_weights=cur_w,
+                        equity_usd=self.engine.equity_usd,
+                        current_dd=cur_dd,
+                    )
+                    self.cached_brain_weights = w_pred
+                    self.cached_brain_meta = b_meta
+                    self.last_brain_bar_4h = cur_bar_4h
+                except Exception as exc:
+                    self.cached_brain_meta = {"error": str(exc)}
+            w_base = self.cached_brain_weights if self.cached_brain_weights is not None else torch.zeros((1, 3), dtype=torch.float32)
+            brain_meta = self.cached_brain_meta
+        else:
+            w_base = torch.zeros((1, 3), dtype=torch.float32)
+            brain_meta = {"source": "disabled"}
+
         w_mod, news_meta = apply_news_shock_and_emotion_modulation(w_base, self.recent_assessments, now_ts_ms=ts_ms)
         if news_meta["shock_triggered"]:
             for idx, coin in enumerate(COINS):
@@ -190,9 +233,10 @@ class Phase2ShadowRunner:
                         self.engine.close_position(coin, snap[coin]["mid"], ts_ms, "NEWS_SHOCK_SHIELD", is_maker=False)
                     )
 
+        self.total_trades_closed += len(closed_events)
         rebalance_plans: list[dict[str, Any]] = []
-        if (self.last_rebalance_day != cur_day) or (strategic_weights is not None):
-            self.last_rebalance_day = cur_day
+        if (self.last_rebalance_bar_4h != cur_bar_4h) or (strategic_weights is not None):
+            self.last_rebalance_bar_4h = cur_bar_4h
             w_conc = concentrate_for_min_notional(w_mod, min_notional_weight=0.21, max_single_weight=1.5)
             self.risk_state.current_equity_usd = self.engine.equity_usd
             self.risk_state.peak_equity_usd = max(self.risk_state.peak_equity_usd, self.engine.equity_usd)
@@ -235,10 +279,38 @@ class Phase2ShadowRunner:
                     is_maker=True,
                 )
 
+        open_positions_detail = {
+            c: {
+                "direction": "LONG" if p.direction == 1 else "SHORT",
+                "entry_price": round(p.entry_price, 4),
+                "size_contracts": round(p.size_contracts, 4),
+                "notional_usd": round(p.size_contracts * snap[c]["mid"], 2),
+                "stop_loss_price": round(p.stop_loss_price, 4),
+                "take_profit_price": round(p.take_profit_price, 4),
+                "unrealized_pnl_usd": round((snap[c]["mid"] - p.entry_price) * p.size_contracts * p.direction, 4),
+            }
+            for c, p in self.engine.positions.items()
+        }
+        recent_news_summary = [
+            {
+                "title": c.canonical_title[:110],
+                "tier_min": c.tier_min,
+                "sources": c.source_count,
+                "severity": ass.severity,
+                "regime": ass.emotion_regime,
+                "btc_dir": ass.direction_btc,
+                "model": ass.model_used,
+                "reasoning": ass.reasoning[:140],
+            }
+            for c, ass in self.recent_assessments[-10:][::-1]
+        ]
         record = {
             "ts_utc": dt.isoformat(),
             "equity_usd": round(self.engine.equity_usd, 4),
+            "peak_equity_usd": round(self.risk_state.peak_equity_usd, 4),
+            "total_trades_closed": self.total_trades_closed,
             "open_positions": list(self.engine.positions.keys()),
+            "open_positions_detail": open_positions_detail,
             "closed_this_tick": closed_events,
             "new_news_assessed": new_assessed,
             "llm_provider": self.radar.provider,
@@ -246,6 +318,8 @@ class Phase2ShadowRunner:
             "gemini_escalator_calls": self.radar.escalator_calls_today,
             "deepseek_calls_today": self.radar.calls_today,
             "news_meta": news_meta,
+            "recent_news": recent_news_summary,
+            "brain_meta": brain_meta,
             "hl_whales_btc_eth_sol": {k: round(hl_whales.get(k, 0.0), 3) for k in COINS},
             "rebalance_plans_count": len(rebalance_plans),
             "l2_snapshot": snap,
