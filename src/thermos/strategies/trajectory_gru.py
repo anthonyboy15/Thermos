@@ -82,17 +82,18 @@ def build_trajectory_features_1h(
         .sort(["symbol", "open_ts_ms"])
     )
 
-    prev_c = pl.col("close").shift(1).over("symbol").fill_null(pl.col("open"))
+    d = d.with_columns(pl.col("close").shift(1).over("symbol").fill_null(pl.col("open")).alias("_prev_c"))
     tr = pl.max_horizontal(
         (pl.col("high") - pl.col("low")).clip(lower_bound=0.0),
-        (pl.col("high") - prev_c).abs(),
-        (pl.col("low") - prev_c).abs(),
+        (pl.col("high") - pl.col("_prev_c")).abs(),
+        (pl.col("low") - pl.col("_prev_c")).abs(),
     )
     tbr = (
         pl.when(pl.col("volume") > 1e-9)
         .then((pl.col("taker_buy_volume") / pl.col("volume")).clip(0.0, 1.0))
         .otherwise(0.5)
     )
+    d = d.with_columns([tr.alias("_tr"), tbr.alias("taker_buy_ratio_1h")])
     ret_4h_expr = (pl.col("close") / pl.col("close").shift(4).over("symbol") - 1.0).fill_null(0.0)
 
     d = d.with_columns(
@@ -108,17 +109,16 @@ def build_trajectory_features_1h(
             (pl.col("close") / pl.col("close").shift(24).over("symbol") - 1.0).fill_null(0.0).clip(-1.0, 2.0).alias("ret_24h"),
             (pl.col("close") / pl.col("close").rolling_mean(24, min_samples=6).over("symbol") - 1.0).fill_null(0.0).clip(-0.8, 1.5).alias("dist_sma24"),
             (pl.col("close") / pl.col("close").rolling_mean(72, min_samples=12).over("symbol") - 1.0).fill_null(0.0).clip(-0.8, 1.5).alias("dist_sma72"),
-            (tr.rolling_mean(14, min_samples=4).over("symbol") / pl.col("close").clip(lower_bound=1e-9)).fill_null(0.02).clip(0.0, 0.30).alias("atr_1h_norm"),
+            (pl.col("_tr").rolling_mean(14, min_samples=4).over("symbol") / pl.col("close").clip(lower_bound=1e-9)).fill_null(0.02).clip(0.0, 0.30).alias("atr_1h_norm"),
             (pl.col("volume") / pl.col("v_d1").clip(lower_bound=1e-9)).log1p().clip(0.0, 4.0).alias("log_vol_vs_d1"),
-            tbr.alias("taker_buy_ratio_1h"),
-            (2.0 * tbr - 1.0).rolling_mean(6, min_samples=1).over("symbol").alias("taker_delta_ema6"),
-            (ret_4h_expr.sign() * (tbr - 0.5)).alias("vol_price_div"),
+            (2.0 * pl.col("taker_buy_ratio_1h") - 1.0).rolling_mean(6, min_samples=1).over("symbol").alias("taker_delta_ema6"),
+            (ret_4h_expr.sign() * (pl.col("taker_buy_ratio_1h") - 0.5)).alias("vol_price_div"),
             (pl.col("funding_rate").fill_null(0.0) * 1000.0).clip(-5.0, 5.0).alias("funding_scaled"),
             pl.col("btc_ret_24h").fill_null(0.0).clip(-0.5, 0.5),
             pl.col("btc_dist_sma120_1h").fill_null(0.0).clip(-0.8, 0.8),
         ]
     )
-    return d
+    return d.drop(["_prev_c", "_tr"])
 
 
 class TrajectoryGRU(nn.Module):
