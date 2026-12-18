@@ -19,7 +19,7 @@ from thermos.execution.l2_tactical_calibrator import (
     compute_l2_orderbook_imbalance,
     select_calibrated_maker_offset_bps,
 )
-from thermos.execution.shadow_paper import ShadowPaperEngine
+from thermos.execution.shadow_paper import ShadowPaperEngine, ShadowPosition
 from thermos.nlp_sensor.deepseek_radar import (
     DeepSeekNewsRadar,
     NewsClusterAssessment,
@@ -65,13 +65,31 @@ def fetch_hl_live_snapshot(timeout: float = 10.0) -> dict[str, dict[str, Any]]:
             ask0 = float(levels[1][0]["px"]) if levels[1] else 0.0
             obi = compute_l2_orderbook_imbalance(levels, depth=5)
             ctx = ctx_map.get(coin, {})
+            mark_px = float(ctx.get("markPx", 0.0) or 0.0)
+            oracle_px = float(ctx.get("oraclePx", 0.0) or 0.0)
+            basis_bps = ((mark_px / oracle_px) - 1.0) * 10_000.0 if (mark_px > 0 and oracle_px > 0) else 0.0
+
+            hl_buy_ratio = 0.5
+            try:
+                tr_resp = cli.post(HYPERLIQUID_INFO_URL, json={"type": "recentTrades", "coin": coin})
+                if tr_resp.status_code == 200:
+                    trades = tr_resp.json()
+                    b_v = sum(float(t.get("sz", 0.0)) for t in trades if t.get("side") == "B")
+                    a_v = sum(float(t.get("sz", 0.0)) for t in trades if t.get("side") == "A")
+                    if (b_v + a_v) > 0:
+                        hl_buy_ratio = b_v / (b_v + a_v)
+            except Exception:
+                pass
+
             snap[coin] = {
                 "bid": bid0,
                 "ask": ask0,
-                "mid": 0.5 * (bid0 + ask0) if (bid0 > 0 and ask0 > 0) else float(ctx.get("markPx", 0.0)),
+                "mid": 0.5 * (bid0 + ask0) if (bid0 > 0 and ask0 > 0) else mark_px,
                 "obi": round(obi, 4),
                 "funding_1h": float(ctx.get("funding", 0.0) or 0.0),
                 "open_interest": float(ctx.get("openInterest", 0.0) or 0.0),
+                "perp_spot_basis_bps": round(basis_bps, 2),
+                "hl_taker_buy_ratio": round(hl_buy_ratio, 4),
             }
     return snap
 
@@ -86,11 +104,13 @@ class Phase2ShadowRunner:
         dry_run_llm: bool = False,
         use_live_brain: bool = True,
         ckpt_dir: Path = Path("artifacts/qrsac_v3_run1"),
+        realistic_limit_fills: bool = True,
     ) -> None:
         self.out_dir = out_dir
         self.out_dir.mkdir(parents=True, exist_ok=True)
         self.ledger_path = self.out_dir / "shadow_ledger.jsonl"
         self.state_path = self.out_dir / "state.json"
+        self.realistic_limit_fills = bool(realistic_limit_fills)
 
         self.engine = ShadowPaperEngine(equity_usd=initial_equity_usd, taker_fee_bps=4.5, maker_fee_bps=1.5)
         self.oms = HyperliquidOMS(OMSConfig(use_schedule_cancel=False, entry_alo_timeout_sec=60, max_ioc_chase_bps=12.0))
@@ -118,7 +138,100 @@ class Phase2ShadowRunner:
         self.cached_brain_weights: torch.Tensor | None = None
         self.cached_brain_meta: dict[str, Any] = {}
         self.total_trades_closed: int = 0
+        self.pending_orders: dict[str, dict[str, Any]] = {}
         self.funding_history_4h: dict[str, list[float]] = {c: [] for c in COINS}
+        self._restore_state_from_disk()
+
+    def _restore_state_from_disk(self) -> None:
+        """Restaura equity, posiciones abiertas y órdenes Limit pendientes tras un reinicio de la VM."""
+        if not self.state_path.exists():
+            return
+        try:
+            st = json.loads(self.state_path.read_text(encoding="utf-8"))
+        except Exception:
+            return
+        eq = float(st.get("equity_usd", self.engine.equity_usd))
+        peak = float(st.get("peak_equity_usd", max(eq, self.risk_state.peak_equity_usd)))
+        self.engine.equity_usd = eq
+        self.risk_state.current_equity_usd = eq
+        self.risk_state.peak_equity_usd = max(peak, eq)
+        self.total_trades_closed = int(st.get("total_trades_closed", 0))
+
+        for coin, d in (st.get("open_positions_detail") or {}).items():
+            if coin in self.engine.positions:
+                continue
+            direction = 1 if str(d.get("direction", "LONG")).upper() == "LONG" else -1
+            self.engine.positions[coin] = ShadowPosition(
+                symbol=coin,
+                direction=direction,
+                size_contracts=float(d.get("size_contracts", 0.0)),
+                entry_price=float(d.get("entry_price", 0.0)),
+                stop_loss_price=float(d.get("stop_loss_price", 0.0)),
+                take_profit_price=float(d.get("take_profit_price", 0.0)),
+                entry_ts_ms=int(d.get("entry_ts_ms", int(time.time() * 1000))),
+                max_hold_ts_ms=int(d.get("max_hold_ts_ms", int(time.time() * 1000) + 48 * 3_600_000)),
+            )
+
+        for coin, po in (st.get("pending_limit_orders") or {}).items():
+            if coin not in self.engine.positions:
+                self.pending_orders[coin] = dict(po)
+
+    def _process_pending_orders(
+        self,
+        snap: dict[str, dict[str, Any]],
+        c15: dict[str, dict[str, float]],
+        ts_ms: int,
+    ) -> list[dict[str, Any]]:
+        """Valida fills reales de órdenes Limit ALO contra high/low de vela 15m + fallback IOC <= 12 bps."""
+        events: list[dict[str, Any]] = []
+        for coin in list(self.pending_orders.keys()):
+            po = self.pending_orders.pop(coin)
+            if coin in self.engine.positions:
+                continue
+            direction = int(po["direction"])
+            lim_px = float(po["limit_price"])
+            sz = float(po["size_contracts"])
+            mid = float(snap[coin]["mid"])
+            bid = float(snap[coin].get("bid") or mid)
+            ask = float(snap[coin].get("ask") or mid)
+            bar15 = c15.get(coin, {})
+            hi_15 = float(bar15.get("high_15m", mid))
+            lo_15 = float(bar15.get("low_15m", mid))
+
+            maker_hit = (lo_15 <= lim_px or ask <= lim_px) if direction == 1 else (hi_15 >= lim_px or bid >= lim_px)
+            if maker_hit:
+                self.engine.open_position(
+                    symbol=coin,
+                    direction=direction,
+                    size_contracts=sz,
+                    fill_price=lim_px,
+                    stop_loss_pct=0.04,
+                    take_profit_pct=0.08,
+                    ts_ms=ts_ms,
+                    holding_max_hours=48,
+                    is_maker=True,
+                )
+                events.append({"coin": coin, "status": "FILLED_MAKER", "fill_px": lim_px})
+                continue
+
+            exec_px = ask if direction == 1 else bid
+            chase_bps = abs(exec_px - lim_px) / max(lim_px, 1e-9) * 10_000.0
+            if chase_bps <= self.oms.cfg.max_ioc_chase_bps:
+                self.engine.open_position(
+                    symbol=coin,
+                    direction=direction,
+                    size_contracts=sz,
+                    fill_price=exec_px,
+                    stop_loss_pct=0.04,
+                    take_profit_pct=0.08,
+                    ts_ms=ts_ms,
+                    holding_max_hours=48,
+                    is_maker=False,
+                )
+                events.append({"coin": coin, "status": "FILLED_IOC_TAKER", "fill_px": exec_px, "chase_bps": round(chase_bps, 2)})
+            else:
+                events.append({"coin": coin, "status": "EXPIRED_UNFILLED", "limit_px": lim_px, "chase_bps": round(chase_bps, 2)})
+        return events
 
     def run_cycle(
         self,
@@ -137,6 +250,7 @@ class Phase2ShadowRunner:
 
         snap = hl_snap if hl_snap is not None else fetch_hl_live_snapshot()
         c15 = candles_15m if candles_15m is not None else (fetch_live_15m_tactical_snapshot() if hl_snap is None else {})
+        pending_fill_events = self._process_pending_orders(snap, c15, ts_ms)
         if hl_whales is None:
             try:
                 ws = HyperliquidWhaleSensor(timeout=8.0)
@@ -271,7 +385,8 @@ class Phase2ShadowRunner:
                 mid = snap[coin]["mid"]
                 if mid <= 0:
                     continue
-                vol_imb_15 = float(c15.get(coin, {}).get("vol_imb_15m", 0.0))
+                hl_tbr = float(snap[coin].get("hl_taker_buy_ratio", 0.5))
+                vol_imb_15 = 0.5 * float(c15.get(coin, {}).get("vol_imb_15m", 0.0)) + 0.5 * (2.0 * hl_tbr - 1.0)
                 off_bps = select_calibrated_maker_offset_bps(is_buy=is_buy, volume_imbalance=vol_imb_15, l2_obi=snap[coin]["obi"])
                 lim_px = round_price_sigfigs(mid * (1.0 - off_bps / 10_000.0) if is_buy else mid * (1.0 + off_bps / 10_000.0))
                 sl_px = round_price_sigfigs(lim_px * (0.96 if is_buy else 1.04))
@@ -287,17 +402,27 @@ class Phase2ShadowRunner:
                     take_profit_px=tp_px,
                 )
                 rebalance_plans.append({"coin": coin, "weight": round(w_i, 4), "notional_usd": round(notional, 2), "offset_bps": off_bps, "plan": plan})
-                self.engine.open_position(
-                    symbol=coin,
-                    direction=1 if is_buy else -1,
-                    size_contracts=sz,
-                    fill_price=lim_px,
-                    stop_loss_pct=0.04,
-                    take_profit_pct=0.08,
-                    ts_ms=ts_ms,
-                    holding_max_hours=48,
-                    is_maker=True,
-                )
+                if self.realistic_limit_fills:
+                    self.pending_orders[coin] = {
+                        "coin": coin,
+                        "direction": 1 if is_buy else -1,
+                        "size_contracts": sz,
+                        "limit_price": lim_px,
+                        "notional_usd": round(notional, 2),
+                        "created_ts_ms": ts_ms,
+                    }
+                else:
+                    self.engine.open_position(
+                        symbol=coin,
+                        direction=1 if is_buy else -1,
+                        size_contracts=sz,
+                        fill_price=lim_px,
+                        stop_loss_pct=0.04,
+                        take_profit_pct=0.08,
+                        ts_ms=ts_ms,
+                        holding_max_hours=48,
+                        is_maker=True,
+                    )
 
         open_positions_detail = {
             c: {
@@ -307,6 +432,8 @@ class Phase2ShadowRunner:
                 "notional_usd": round(p.size_contracts * snap[c]["mid"], 2),
                 "stop_loss_price": round(p.stop_loss_price, 4),
                 "take_profit_price": round(p.take_profit_price, 4),
+                "entry_ts_ms": p.entry_ts_ms,
+                "max_hold_ts_ms": p.max_hold_ts_ms,
                 "unrealized_pnl_usd": round((snap[c]["mid"] - p.entry_price) * p.size_contracts * p.direction, 4),
             }
             for c, p in self.engine.positions.items()
@@ -331,6 +458,8 @@ class Phase2ShadowRunner:
             "total_trades_closed": self.total_trades_closed,
             "open_positions": list(self.engine.positions.keys()),
             "open_positions_detail": open_positions_detail,
+            "pending_limit_orders": self.pending_orders,
+            "pending_fill_events": pending_fill_events,
             "closed_this_tick": closed_events,
             "new_news_assessed": new_assessed,
             "llm_provider": self.radar.provider,
@@ -347,7 +476,9 @@ class Phase2ShadowRunner:
         }
         with self.ledger_path.open("a", encoding="utf-8") as fh:
             fh.write(json.dumps(record) + "\n")
-        self.state_path.write_text(json.dumps(record, indent=2), encoding="utf-8")
+        tmp_state = self.state_path.with_suffix(".json.tmp")
+        tmp_state.write_text(json.dumps(record, indent=2), encoding="utf-8")
+        os.replace(tmp_state, self.state_path)
         return record
 
 

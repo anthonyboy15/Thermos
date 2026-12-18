@@ -21,6 +21,8 @@ DERIBIT_DVOL_URL = "https://www.deribit.com/api/v2/public/get_volatility_index_d
 FNG_API_URL = "https://api.alternative.me/fng/?limit=1"
 FF_CALENDAR_URL = "https://nfs.faireconomy.media/ff_calendar_thisweek.json"
 YAHOO_CHART_URL = "https://query1.finance.yahoo.com/v8/finance/chart/{ticker}?range=15d&interval=1d"
+OKX_TAKER_VOL_URL = "https://www.okx.com/api/v5/rubik/stat/taker-volume"
+OKX_OI_VOL_URL = "https://www.okx.com/api/v5/rubik/stat/contracts/open-interest-volume"
 COIN_TO_SYMBOL = {"BTC": "BTCUSDT", "ETH": "ETHUSDT", "SOL": "SOLUSDT"}
 
 
@@ -147,6 +149,30 @@ def fetch_live_hourly_pit_df(hours_back: int = 1360, timeout: float = 15.0) -> p
             c_resp.raise_for_status()
             candles = c_resp.json()
 
+            # OKX Taker Buy/Sell Volume 1H real + Open Interest 1H real (100% US-friendly)
+            taker_ratio_by_hour: dict[int, float] = {}
+            oi_by_hour: dict[int, float] = {}
+            try:
+                tr = cli.get(OKX_TAKER_VOL_URL, params={"ccy": coin, "instType": "CONTRACTS", "period": "1H"})
+                if tr.status_code == 200:
+                    for item in tr.json().get("data", []):
+                        ts_h = (int(item[0]) // 3_600_000) * 3_600_000
+                        sell_v = float(item[1])
+                        buy_v = float(item[2])
+                        tot = buy_v + sell_v
+                        if tot > 0:
+                            taker_ratio_by_hour[ts_h] = buy_v / tot
+            except Exception:
+                pass
+            try:
+                oir = cli.get(OKX_OI_VOL_URL, params={"ccy": coin, "period": "1H"})
+                if oir.status_code == 200:
+                    for item in oir.json().get("data", []):
+                        ts_h = (int(item[0]) // 3_600_000) * 3_600_000
+                        oi_by_hour[ts_h] = float(item[1])
+            except Exception:
+                pass
+
             fund_by_hour: dict[int, float] = {}
             cursor = start_ms
             for _ in range(4):
@@ -169,12 +195,18 @@ def fetch_live_hourly_pit_df(hours_back: int = 1360, timeout: float = 15.0) -> p
 
             dvol_cur = coin if coin in ("BTC", "ETH") else "ETH"
             last_dvol = 50.0
+            last_oi = 0.0
             for c in candles:
                 open_ts = int(c["t"])
                 close_ts = int(c["T"])
                 ts_h = (open_ts // 3_600_000) * 3_600_000
                 if (dvol_cur, ts_h) in dvol_map:
                     last_dvol = dvol_map[(dvol_cur, ts_h)]
+                if ts_h in oi_by_hour:
+                    last_oi = oi_by_hour[ts_h]
+                buy_frac = float(taker_ratio_by_hour.get(ts_h, 0.5))
+                ls_ratio = buy_frac / max(1.0 - buy_frac, 1e-4)
+                vol_c = float(c["v"])
                 rows.append(
                     {
                         "symbol": sym,
@@ -184,10 +216,10 @@ def fetch_live_hourly_pit_df(hours_back: int = 1360, timeout: float = 15.0) -> p
                         "high": float(c["h"]),
                         "low": float(c["l"]),
                         "close": float(c["c"]),
-                        "volume": float(c["v"]),
-                        "taker_buy_volume": float(c["v"]) * 0.5,
-                        "sum_open_interest": 0.0,
-                        "sum_taker_ls_vol_ratio": 1.0,
+                        "volume": vol_c,
+                        "taker_buy_volume": vol_c * buy_frac,
+                        "sum_open_interest": float(last_oi),
+                        "sum_taker_ls_vol_ratio": float(np.clip(ls_ratio, 0.1, 10.0)),
                         "funding_rate": float(fund_by_hour.get(ts_h, 0.0)),
                         "funding_interval_hours": 1,
                         "dvol_close": float(last_dvol),
@@ -334,11 +366,35 @@ class LiveQRSACv3Brain:
                 max_leverage=cfg.max_leverage,
             )
 
-        # Escudo de Régimen BTC (SHIELD_B): si BTC < SMA120 y BTC < SMA300, bloquea nuevos Longs
+        # Escudo de Régimen BTC (SHIELD_B) + Operación Short Activa en Mercado Bajista:
+        # 1) Si BTC < SMA120 y BTC < SMA300: bloquea Longs para evitar atraparse en caídas estructurales.
+        # 2) En lugar de quedarse muerto en [0,0,0], habilita Shorts tácticos controlados cuando
+        #    LightGBM (6b y 18b) + tendencia (dist_sma120 < -3%) confirman bajista y NO hay capitulación extrema (FnG >= 18).
         btc_sma120 = float(rows_sorted[0].get("btc_dist_sma120", 0.0) or 0.0)
         btc_sma300 = float(rows_sorted[0].get("btc_dist_sma300", 0.0) or 0.0)
         bear_regime = (btc_sma120 < 0.0) and (btc_sma300 < 0.0)
-        w_shielded = torch.where(w_vol > 0.0, torch.zeros_like(w_vol), w_vol) if bear_regime else w_vol
+        bear_short_activated = False
+        if bear_regime:
+            w_sh = torch.where(w_vol > 0.0, torch.zeros_like(w_vol), w_vol)
+            if lgbm_active and fng_val >= 18.0:
+                w_list = w_sh[0].tolist()
+                for idx in range(3):
+                    p6_i = float(priors_2[idx, 0])
+                    p18_i = float(priors_2[idx, 1])
+                    d120_i = float(rows_sorted[idx].get("dist_sma120", 0.0) or 0.0)
+                    if w_list[idx] == 0.0 and p6_i < -0.0005 and p18_i < -0.0020 and d120_i < -0.03:
+                        w_list[idx] = -float(np.clip(0.28 + 15.0 * abs(p18_i), 0.25, 0.55))
+                        bear_short_activated = True
+                w_shielded = clip_asymmetric_weights(
+                    torch.tensor([w_list], dtype=torch.float32),
+                    max_long=cfg.max_long,
+                    max_short=cfg.max_short,
+                    max_leverage=cfg.max_leverage,
+                )
+            else:
+                w_shielded = w_sh
+        else:
+            w_shielded = w_vol
 
         meta = {
             "n_seeds": len(self.actors),
@@ -349,6 +405,7 @@ class LiveQRSACv3Brain:
             "btc_dist_sma120": round(btc_sma120, 4),
             "btc_dist_sma300": round(btc_sma300, 4),
             "bear_regime_shield": bear_regime,
+            "bear_short_activated": bear_short_activated,
             "rvol_60b_mean": round(float(vol_reg.item()), 4),
             "fng_value": fng_val,
             "macro_risk_on_score": macro_score,

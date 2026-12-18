@@ -12,7 +12,7 @@ from thermos.nlp_sensor.event_clusterer import NewsEventCluster
 
 
 def test_phase2_shadow_runner_cycle_and_shock_shield(tmp_path: Path) -> None:
-    runner = Phase2ShadowRunner(out_dir=tmp_path, initial_equity_usd=50.0, dry_run_llm=True)
+    runner = Phase2ShadowRunner(out_dir=tmp_path, initial_equity_usd=50.0, dry_run_llm=True, use_live_brain=False, realistic_limit_fills=False)
     snap = {
         "BTC": {"bid": 80000.0, "ask": 80010.0, "mid": 80005.0, "obi": 0.20, "funding_1h": 0.00001, "open_interest": 1000.0},
         "ETH": {"bid": 2500.0, "ask": 2501.0, "mid": 2500.5, "obi": 0.0, "funding_1h": 0.00001, "open_interest": 1000.0},
@@ -124,3 +124,34 @@ def test_live_qrsac_v3_brain_and_dashboard_render(tmp_path: Path) -> None:
     html_out = render_html(payload)
     assert "THERMOS" in html_out
     assert "Curva de Equity" in html_out
+
+
+def test_state_persistence_and_realistic_15m_limit_fills(tmp_path: Path) -> None:
+    snap = {
+        "BTC": {"bid": 80000.0, "ask": 80010.0, "mid": 80005.0, "obi": 0.1, "funding_1h": 0.0, "open_interest": 100.0},
+        "ETH": {"bid": 2500.0, "ask": 2501.0, "mid": 2500.5, "obi": 0.0, "funding_1h": 0.0, "open_interest": 100.0},
+        "SOL": {"bid": 150.0, "ask": 150.1, "mid": 150.05, "obi": 0.0, "funding_1h": 0.0, "open_interest": 100.0},
+    }
+    t0 = 1797504000000
+
+    # Ciclo 1: emite orden Limit ALO (NO debe llenarse instantáneamente)
+    r1 = Phase2ShadowRunner(out_dir=tmp_path, initial_equity_usd=50.0, dry_run_llm=True, use_live_brain=False, realistic_limit_fills=True)
+    rec1 = r1.run_cycle(hl_snap=snap, hl_whales={}, news_clusters=[], polymarket=[], strategic_weights=torch.tensor([[0.50, 0.0, 0.0]]), now_ts_ms=t0)
+    assert "BTC" not in rec1["open_positions"]
+    assert "BTC" in rec1["pending_limit_orders"]
+    lim_px = rec1["pending_limit_orders"]["BTC"]["limit_price"]
+
+    # Simular reinicio de VM: nueva instancia debe restaurar pending_limit_orders desde state.json
+    r2 = Phase2ShadowRunner(out_dir=tmp_path, initial_equity_usd=50.0, dry_run_llm=True, use_live_brain=False, realistic_limit_fills=True)
+    assert "BTC" in r2.pending_orders
+
+    # Ciclo 2 (15m después): la vela 15m toca low_15m <= lim_px -> FILLED_MAKER
+    c15 = {"BTC": {"high_15m": 80100.0, "low_15m": lim_px - 5.0, "atr_15m": 150.0, "vol_imb_15m": -0.2}}
+    rec2 = r2.run_cycle(hl_snap=snap, hl_whales={}, news_clusters=[], polymarket=[], strategic_weights=torch.zeros((1, 3)), now_ts_ms=t0 + 900_000, candles_15m=c15)
+    assert "BTC" in rec2["open_positions"]
+    assert rec2["pending_fill_events"][0]["status"] == "FILLED_MAKER"
+
+    # Simular otro reinicio de VM: nueva instancia debe restaurar la posición abierta BTC
+    r3 = Phase2ShadowRunner(out_dir=tmp_path, initial_equity_usd=50.0, dry_run_llm=True, use_live_brain=False, realistic_limit_fills=True)
+    assert "BTC" in r3.engine.positions
+    assert r3.engine.positions["BTC"].entry_price == lim_px
