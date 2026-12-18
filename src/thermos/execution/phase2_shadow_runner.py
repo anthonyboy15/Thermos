@@ -98,7 +98,7 @@ class Phase2ShadowRunner:
             current_equity_usd=initial_equity_usd,
         )
         self.circuit_breaker = CircuitBreakerMonitor()
-        self.radar = DeepSeekNewsRadar(max_daily_calls=60)
+        self.radar = DeepSeekNewsRadar(max_daily_calls=120, max_escalator_calls=15)
         self.dry_run_llm = bool(dry_run_llm)
 
         self.seen_cluster_ids: set[str] = set()
@@ -241,6 +241,9 @@ class Phase2ShadowRunner:
             "open_positions": list(self.engine.positions.keys()),
             "closed_this_tick": closed_events,
             "new_news_assessed": new_assessed,
+            "llm_provider": self.radar.provider,
+            "gemini_screener_calls": self.radar.calls_today,
+            "gemini_escalator_calls": self.radar.escalator_calls_today,
             "deepseek_calls_today": self.radar.calls_today,
             "news_meta": news_meta,
             "hl_whales_btc_eth_sol": {k: round(hl_whales.get(k, 0.0), 3) for k in COINS},
@@ -266,8 +269,8 @@ def main() -> None:
         rec = runner.run_cycle()
         print(
             f"[{rec['ts_utc']}] eq=${rec['equity_usd']:.2f} pos={rec['open_positions']} "
-            f"news_calls={rec['deepseek_calls_today']}/60 shock={rec['news_meta']['shock_triggered']} "
-            f"hl_whales={rec['hl_whales_btc_eth_sol']}",
+            f"llm={rec['llm_provider']}({rec['gemini_screener_calls']}/120,esc={rec['gemini_escalator_calls']}/15) "
+            f"shock={rec['news_meta']['shock_triggered']} hl_whales={rec['hl_whales_btc_eth_sol']}",
             flush=True,
         )
         if args.once:

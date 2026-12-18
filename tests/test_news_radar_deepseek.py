@@ -53,3 +53,64 @@ def test_event_clustering_and_shock_shield_modulation() -> None:
     w_out, meta = apply_news_shock_and_emotion_modulation(w_in, assessments, now_ts_ms=now_ms)
     assert meta["shock_triggered"] is True
     assert torch.allclose(w_out, torch.zeros_like(w_in))
+
+
+def test_gemini_two_tier_cascade_and_rpd_cap(monkeypatch) -> None:
+    now_ms = 1797504000000
+    items_hi = [
+        RawNewsItem("1", "Reuters Business", 1, 3.0, "Fed emergency rate hike shock", "Tightening", "u1", now_ms),
+    ]
+    items_lo = [
+        RawNewsItem("2", "RandomBlog", 5, 1.0, "Weekly market wrap", "Quiet", "u2", now_ms),
+    ]
+    c_hi = cluster_news_events(items_hi)[0]
+    c_lo = cluster_news_events(items_lo)[0]
+
+    calls: list[str] = []
+
+    def fake_call(self, model_name: str, prompt: str) -> dict:
+        calls.append(model_name)
+        if "emergency" in prompt.lower() or "nivel 1" in prompt.lower():
+            return {
+                "novelty": 0.9,
+                "severity": 8.5,
+                "direction_btc": -0.8,
+                "direction_eth": -0.8,
+                "direction_sol": -0.8,
+                "emotion_regime": "STRUCTURAL_FEAR",
+                "horizon": "STRUCTURAL",
+                "reasoning": "Shock macro confirmado.",
+            }
+        return {
+            "novelty": 0.2,
+            "severity": 2.0,
+            "direction_btc": 0.0,
+            "direction_eth": 0.0,
+            "direction_sol": 0.0,
+            "emotion_regime": "NOISE",
+            "horizon": "INTRADAY",
+            "reasoning": "Ruido semanal.",
+        }
+
+    monkeypatch.setattr(DeepSeekNewsRadar, "_call_llm_json", fake_call)
+    radar = DeepSeekNewsRadar(
+        api_key="AIza_fake_test_key",
+        provider="gemini",
+        max_daily_calls=120,
+        max_escalator_calls=1,
+    )
+    res_lo = radar.classify_cluster(c_lo)
+    assert res_lo.model_used == "gemini-3.5-flash-lite"
+    assert radar.calls_today == 1
+    assert radar.escalator_calls_today == 0
+
+    res_hi = radar.classify_cluster(c_hi)
+    assert res_hi.model_used == "gemini-3-flash-preview"
+    assert radar.calls_today == 2
+    assert radar.escalator_calls_today == 1
+
+    # Segundo evento crítico no debe exceder max_escalator_calls=1
+    res_hi2 = radar.classify_cluster(c_hi)
+    assert res_hi2.model_used == "gemini-3.5-flash-lite"
+    assert radar.calls_today == 3
+    assert radar.escalator_calls_today == 1
