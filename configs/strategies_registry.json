@@ -5,7 +5,7 @@
     "mode": "PAPER",
     "initial_equity_usd": 100.0,
     "data_dir": "artifacts/phase2_shadow",
-    "description": "Orquestador (BULL QR-SAC v3 + BEAR Estructural + RANGE Defensa) + SL 4% + Gemini"
+    "description": "Orquestador +26.8%/año (BULL QR-SAC v3 + BEAR Estructural, Swing sin SL estrecho) + Gemini"
   },
   {
     "id": "meme_blowoff",

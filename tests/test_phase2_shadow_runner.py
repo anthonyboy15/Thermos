@@ -147,7 +147,7 @@ def test_state_persistence_and_realistic_15m_limit_fills(tmp_path: Path) -> None
 
     # Ciclo 2 (15m después): la vela 15m toca low_15m <= lim_px -> FILLED_MAKER
     c15 = {"BTC": {"high_15m": 80100.0, "low_15m": lim_px - 5.0, "atr_15m": 150.0, "vol_imb_15m": -0.2}}
-    rec2 = r2.run_cycle(hl_snap=snap, hl_whales={}, news_clusters=[], polymarket=[], strategic_weights=torch.zeros((1, 3)), now_ts_ms=t0 + 900_000, candles_15m=c15)
+    rec2 = r2.run_cycle(hl_snap=snap, hl_whales={}, news_clusters=[], polymarket=[], strategic_weights=torch.tensor([[0.50, 0.0, 0.0]]), now_ts_ms=t0 + 900_000, candles_15m=c15)
     assert "BTC" in rec2["open_positions"]
     assert rec2["pending_fill_events"][0]["status"] == "FILLED_MAKER"
 

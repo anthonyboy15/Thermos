@@ -105,12 +105,14 @@ class Phase2ShadowRunner:
         use_live_brain: bool = True,
         ckpt_dir: Path = Path("artifacts/qrsac_v3_run1"),
         realistic_limit_fills: bool = True,
+        swing_mode: bool = True,
     ) -> None:
         self.out_dir = out_dir
         self.out_dir.mkdir(parents=True, exist_ok=True)
         self.ledger_path = self.out_dir / "shadow_ledger.jsonl"
         self.state_path = self.out_dir / "state.json"
         self.realistic_limit_fills = bool(realistic_limit_fills)
+        self.swing_mode = bool(swing_mode)
 
         self.engine = ShadowPaperEngine(equity_usd=initial_equity_usd, taker_fee_bps=4.5, maker_fee_bps=1.5)
         self.oms = HyperliquidOMS(OMSConfig(use_schedule_cancel=False, entry_alo_timeout_sec=60, max_ioc_chase_bps=12.0))
@@ -199,16 +201,19 @@ class Phase2ShadowRunner:
             lo_15 = float(bar15.get("low_15m", mid))
 
             maker_hit = (lo_15 <= lim_px or ask <= lim_px) if direction == 1 else (hi_15 >= lim_px or bid >= lim_px)
+            sl_pct = 0.20 if self.swing_mode else 0.04
+            tp_pct = 1.00 if self.swing_mode else 0.08
+            max_hold_h = 720 if self.swing_mode else 48
             if maker_hit:
                 self.engine.open_position(
                     symbol=coin,
                     direction=direction,
                     size_contracts=sz,
                     fill_price=lim_px,
-                    stop_loss_pct=0.04,
-                    take_profit_pct=0.08,
+                    stop_loss_pct=sl_pct,
+                    take_profit_pct=tp_pct,
                     ts_ms=ts_ms,
-                    holding_max_hours=48,
+                    holding_max_hours=max_hold_h,
                     is_maker=True,
                 )
                 events.append({"coin": coin, "status": "FILLED_MAKER", "fill_px": lim_px})
@@ -222,10 +227,10 @@ class Phase2ShadowRunner:
                     direction=direction,
                     size_contracts=sz,
                     fill_price=exec_px,
-                    stop_loss_pct=0.04,
-                    take_profit_pct=0.08,
+                    stop_loss_pct=sl_pct,
+                    take_profit_pct=tp_pct,
                     ts_ms=ts_ms,
-                    holding_max_hours=48,
+                    holding_max_hours=max_hold_h,
                     is_maker=False,
                 )
                 events.append({"coin": coin, "status": "FILLED_IOC_TAKER", "fill_px": exec_px, "chase_bps": round(chase_bps, 2)})
@@ -369,6 +374,16 @@ class Phase2ShadowRunner:
             can_trade, _ = self.circuit_breaker.check_account(self.risk_state)
             if brain_meta.get("macro_blackout"):
                 can_trade = False
+            # En modo Swing (configuración +26.8%/año), cierra cuando el Orquestador gira dirección o vuelve a 0
+            if self.swing_mode:
+                for coin in list(self.engine.positions.keys()):
+                    idx_c = COINS.index(coin)
+                    target_w = float(w_conc[0, idx_c].item())
+                    new_dir = 1 if target_w >= min_w else (-1 if target_w <= -min_w else 0)
+                    if new_dir != self.engine.positions[coin].direction:
+                        closed_events.append(
+                            self.engine.close_position(coin, snap[coin]["mid"], ts_ms, "ORCHESTRATOR_FLIP", is_maker=True)
+                        )
             for idx, coin in enumerate(COINS):
                 w_i = float(w_conc[0, idx].item())
                 notional = abs(w_i) * self.engine.equity_usd
@@ -384,8 +399,11 @@ class Phase2ShadowRunner:
                 vol_imb_15 = 0.5 * float(c15.get(coin, {}).get("vol_imb_15m", 0.0)) + 0.5 * (2.0 * hl_tbr - 1.0)
                 off_bps = select_calibrated_maker_offset_bps(is_buy=is_buy, volume_imbalance=vol_imb_15, l2_obi=snap[coin]["obi"])
                 lim_px = round_price_sigfigs(mid * (1.0 - off_bps / 10_000.0) if is_buy else mid * (1.0 + off_bps / 10_000.0))
-                sl_px = round_price_sigfigs(lim_px * (0.96 if is_buy else 1.04))
-                tp_px = round_price_sigfigs(lim_px * (1.08 if is_buy else 0.92))
+                sl_pct = 0.20 if self.swing_mode else 0.04
+                tp_pct = 1.00 if self.swing_mode else 0.08
+                max_hold_h = 720 if self.swing_mode else 48
+                sl_px = round_price_sigfigs(lim_px * ((1.0 - sl_pct) if is_buy else (1.0 + sl_pct)))
+                tp_px = round_price_sigfigs(lim_px * ((1.0 + tp_pct) if is_buy else (1.0 - tp_pct)))
                 sz = round(notional / lim_px, 4)
                 plan = self.oms.build_maker_first_rebalance_plan(
                     coin=coin,
@@ -412,10 +430,10 @@ class Phase2ShadowRunner:
                         direction=1 if is_buy else -1,
                         size_contracts=sz,
                         fill_price=lim_px,
-                        stop_loss_pct=0.04,
-                        take_profit_pct=0.08,
+                        stop_loss_pct=sl_pct,
+                        take_profit_pct=tp_pct,
                         ts_ms=ts_ms,
-                        holding_max_hours=48,
+                        holding_max_hours=max_hold_h,
                         is_maker=True,
                     )
 
