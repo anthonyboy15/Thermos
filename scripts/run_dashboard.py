@@ -152,7 +152,7 @@ def render_html(payload: dict[str, Any]) -> str:
     <div class="card"><div class="lbl">Drawdown Actual</div><div class="val">{dd_pct:.2f}%</div></div>
     <div class="card"><div class="lbl">Progreso Fase 2</div><div class="val">{trades_closed} / 15-20 trades</div></div>
     <div class="card"><div class="lbl">Gemini Free Tier</div><div class="val" style="font-size:18px">N1: {st.get('gemini_screener_calls', 0)}/120 | N2: {st.get('gemini_escalator_calls', 0)}/15</div></div>
-    <div class="card"><div class="lbl">Cerebro RL + Escudo BTC</div><div class="val" style="font-size:15px">{html.escape(str(brain.get('shielded_weights', 'N/A')))}<br/><span style="color:#94a3b8;font-size:12px">BearShield={brain.get('bear_regime_shield', False)} | SMA120={brain.get('btc_dist_sma120', 0)}</span></div></div>
+    <div class="card"><div class="lbl">Cerebro RL + Bloque 2</div><div class="val" style="font-size:14px">{html.escape(str(brain.get('shielded_weights', 'N/A')))}<br/><span style="color:#94a3b8;font-size:11px">LGBM={brain.get('lgbm_priors_active', False)} | BearShield={brain.get('bear_regime_shield', False)} | FnG={brain.get('fng_value', 50)} | Macro={brain.get('macro_risk_on_score', 0):+.3f}</span></div></div>
   </div>
 
   <div class="card" style="margin-bottom:16px"><div class="lbl" style="margin-bottom:8px">Curva de Equity</div>{chart}</div>

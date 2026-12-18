@@ -28,7 +28,7 @@ from thermos.nlp_sensor.deepseek_radar import (
 from thermos.nlp_sensor.event_clusterer import NewsEventCluster, cluster_news_events
 from thermos.nlp_sensor.news_sources import fetch_all_tier_feeds, fetch_polymarket_signals
 from thermos.risk.circuit_breakers import CircuitBreakerMonitor, RiskAccountState
-from thermos.rl.live_inference import LiveQRSACv3Brain
+from thermos.rl.live_inference import LiveQRSACv3Brain, fetch_live_15m_tactical_snapshot
 from thermos.signals.portfolio_fusion import concentrate_for_min_notional
 
 COINS = ("BTC", "ETH", "SOL")
@@ -128,6 +128,7 @@ class Phase2ShadowRunner:
         polymarket: list[dict[str, Any]] | None = None,
         strategic_weights: torch.Tensor | None = None,
         now_ts_ms: int | None = None,
+        candles_15m: dict[str, dict[str, float]] | None = None,
     ) -> dict[str, Any]:
         ts_ms = now_ts_ms or int(datetime.now(timezone.utc).timestamp() * 1000)
         dt = datetime.fromtimestamp(ts_ms / 1000, tz=timezone.utc)
@@ -135,6 +136,7 @@ class Phase2ShadowRunner:
         cur_bar_4h = ts_ms // 14_400_000
 
         snap = hl_snap if hl_snap is not None else fetch_hl_live_snapshot()
+        c15 = candles_15m if candles_15m is not None else (fetch_live_15m_tactical_snapshot() if hl_snap is None else {})
         if hl_whales is None:
             try:
                 ws = HyperliquidWhaleSensor(timeout=8.0)
@@ -175,21 +177,35 @@ class Phase2ShadowRunner:
         for coin in list(self.engine.positions.keys()):
             pos = self.engine.positions[coin]
             mid = snap[coin]["mid"]
-            hit_sl = (mid <= pos.stop_loss_price) if pos.direction == 1 else (mid >= pos.stop_loss_price)
-            hit_tp = (mid >= pos.take_profit_price) if pos.direction == 1 else (mid <= pos.take_profit_price)
+            bar15 = c15.get(coin, {})
+            hi_15 = float(bar15.get("high_15m", mid))
+            lo_15 = float(bar15.get("low_15m", mid))
+            atr_15 = float(bar15.get("atr_15m", 0.0))
+
+            # Resolución pesimista SL-first usando high/low real de la vela 15m + precio actual
+            if pos.direction == 1:
+                hit_sl = (lo_15 <= pos.stop_loss_price) or (mid <= pos.stop_loss_price)
+                hit_tp = (hi_15 >= pos.take_profit_price) or (mid >= pos.take_profit_price)
+            else:
+                hit_sl = (hi_15 >= pos.stop_loss_price) or (mid >= pos.stop_loss_price)
+                hit_tp = (lo_15 <= pos.take_profit_price) or (mid <= pos.take_profit_price)
+
             bleed = self.oms.should_trigger_funding_bleed_exit(
                 self.funding_history_4h[coin], is_long=(pos.direction == 1)
             )
             if hit_sl or hit_tp or bleed:
                 reason = "STOP_LOSS" if hit_sl else ("TAKE_PROFIT" if hit_tp else "FUNDING_BLEED")
-                closed_events.append(self.engine.close_position(coin, mid, ts_ms, reason, is_maker=hit_tp))
+                exit_px = pos.stop_loss_price if hit_sl else (pos.take_profit_price if hit_tp else mid)
+                closed_events.append(self.engine.close_position(coin, exit_px, ts_ms, reason, is_maker=(hit_tp and not hit_sl)))
             else:
+                # Trailing SL dinámico usando ATR 15m real (con suelo de 0.4% del precio)
+                atr_px = max(atr_15, mid * 0.004) if atr_15 > 0.0 else (pos.entry_price * 0.015)
                 new_sl = self.oms.compute_trailing_sl_update(
                     is_buy=(pos.direction == 1),
                     entry_px=pos.entry_price,
                     current_px=mid,
                     current_sl_px=pos.stop_loss_price,
-                    atr_px=pos.entry_price * 0.015,
+                    atr_px=atr_px,
                 )
                 if new_sl is not None:
                     pos.stop_loss_price = new_sl
@@ -213,6 +229,7 @@ class Phase2ShadowRunner:
                         current_weights=cur_w,
                         equity_usd=self.engine.equity_usd,
                         current_dd=cur_dd,
+                        hl_whales=hl_whales,
                     )
                     self.cached_brain_weights = w_pred
                     self.cached_brain_meta = b_meta
@@ -241,6 +258,8 @@ class Phase2ShadowRunner:
             self.risk_state.current_equity_usd = self.engine.equity_usd
             self.risk_state.peak_equity_usd = max(self.risk_state.peak_equity_usd, self.engine.equity_usd)
             can_trade, _ = self.circuit_breaker.check_account(self.risk_state)
+            if brain_meta.get("macro_blackout"):
+                can_trade = False
             for idx, coin in enumerate(COINS):
                 w_i = float(w_conc[0, idx].item())
                 notional = abs(w_i) * self.engine.equity_usd
@@ -252,7 +271,8 @@ class Phase2ShadowRunner:
                 mid = snap[coin]["mid"]
                 if mid <= 0:
                     continue
-                off_bps = select_calibrated_maker_offset_bps(is_buy=is_buy, volume_imbalance=0.0, l2_obi=snap[coin]["obi"])
+                vol_imb_15 = float(c15.get(coin, {}).get("vol_imb_15m", 0.0))
+                off_bps = select_calibrated_maker_offset_bps(is_buy=is_buy, volume_imbalance=vol_imb_15, l2_obi=snap[coin]["obi"])
                 lim_px = round_price_sigfigs(mid * (1.0 - off_bps / 10_000.0) if is_buy else mid * (1.0 + off_bps / 10_000.0))
                 sl_px = round_price_sigfigs(lim_px * (0.96 if is_buy else 1.04))
                 tp_px = round_price_sigfigs(lim_px * (1.08 if is_buy else 0.92))
@@ -320,6 +340,7 @@ class Phase2ShadowRunner:
             "news_meta": news_meta,
             "recent_news": recent_news_summary,
             "brain_meta": brain_meta,
+            "tactical_15m": c15,
             "hl_whales_btc_eth_sol": {k: round(hl_whales.get(k, 0.0), 3) for k in COINS},
             "rebalance_plans_count": len(rebalance_plans),
             "l2_snapshot": snap,
