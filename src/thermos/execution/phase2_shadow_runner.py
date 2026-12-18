@@ -100,7 +100,7 @@ class Phase2ShadowRunner:
     def __init__(
         self,
         out_dir: Path = Path("artifacts/phase2_shadow"),
-        initial_equity_usd: float = 50.0,
+        initial_equity_usd: float = 100.0,
         dry_run_llm: bool = False,
         use_live_brain: bool = True,
         ckpt_dir: Path = Path("artifacts/qrsac_v3_run1"),
@@ -373,7 +373,8 @@ class Phase2ShadowRunner:
         rebalance_plans: list[dict[str, Any]] = []
         if (self.last_rebalance_bar_4h != cur_bar_4h) or (strategic_weights is not None):
             self.last_rebalance_bar_4h = cur_bar_4h
-            w_conc = concentrate_for_min_notional(w_mod, min_notional_weight=0.21, max_single_weight=1.5)
+            min_w = min(0.50, 10.50 / max(self.engine.equity_usd, 1e-6))
+            w_conc = concentrate_for_min_notional(w_mod, min_notional_weight=min_w, max_single_weight=1.5)
             self.risk_state.current_equity_usd = self.engine.equity_usd
             self.risk_state.peak_equity_usd = max(self.risk_state.peak_equity_usd, self.engine.equity_usd)
             can_trade, _ = self.circuit_breaker.check_account(self.risk_state)
@@ -382,7 +383,7 @@ class Phase2ShadowRunner:
             for idx, coin in enumerate(COINS):
                 w_i = float(w_conc[0, idx].item())
                 notional = abs(w_i) * self.engine.equity_usd
-                if abs(w_i) < 0.21 or notional < 10.50 or not can_trade:
+                if abs(w_i) < min_w or notional < 10.50 or not can_trade:
                     continue
                 if coin in self.engine.positions:
                     continue

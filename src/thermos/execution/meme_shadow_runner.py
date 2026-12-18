@@ -33,7 +33,7 @@ class MemeShadowRunner:
     def __init__(
         self,
         out_dir: Path = Path("artifacts/strategies/meme_blowoff"),
-        initial_equity_usd: float = 50.0,
+        initial_equity_usd: float = 100.0,
         realistic_limit_fills: bool = True,
         max_open_positions: int = 2,
     ) -> None:
