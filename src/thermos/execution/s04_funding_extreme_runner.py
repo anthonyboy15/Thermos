@@ -149,11 +149,10 @@ class FundingExtremeShadowRunner:
                 reason = "STOP_LOSS" if hit_sl else ("TAKE_PROFIT" if hit_tp else ("ANOMALY_NORMALIZED" if anomaly_gone else "MAX_HOLD_36H"))
                 closed_events.append(self.engine.close_position(coin, mid, ts_ms, reason, is_maker=(hit_tp and not hit_sl)))
 
-        # 3. Buscar nuevas anomalías extremas
+        # 3. Buscar nuevas anomalías extremas (2_2SLOTS_+DYNSIZE: +64.24%, DD 7.83%, PF 2.25)
         anomalies = scan_extreme_funding_anomalies(meta_raw)
         slots = max(0, self.max_open_positions - len(self.engine.positions))
         if slots > 0 and self.engine.equity_usd >= 75.0:
-            notional = max(12.0, round(0.18 * self.engine.equity_usd, 2))
             for a in anomalies:
                 if slots <= 0:
                     break
@@ -163,6 +162,9 @@ class FundingExtremeShadowRunner:
                 px = a["mark_px"]
                 if px <= 0:
                     continue
+                abs_ann = abs(float(a.get("ann_funding_pct", 0.0)))
+                size_mult = min(1.35, max(0.75, abs_ann / 80.0))
+                notional = max(10.8, round(0.18 * self.engine.equity_usd * size_mult, 2))
                 sz = round(notional / px, 4)
                 self.engine.open_position(
                     symbol=coin, direction=a["direction"], size_contracts=sz, fill_price=px,
