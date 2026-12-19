@@ -1,0 +1,87 @@
+{
+  "n_18": 18,
+  "n_30": 30,
+  "results": [
+    {
+      "name": "0_BASE (2 slots, 18%)",
+      "final_eq": 148.0,
+      "ret_30d_pct": 48.0,
+      "max_dd_pct": 6.59,
+      "trades": 125,
+      "wr_pct": 52.0,
+      "pf": 2.07
+    },
+    {
+      "name": "1_2SLOTS_+PERSIST2H",
+      "final_eq": 149.41,
+      "ret_30d_pct": 49.41,
+      "max_dd_pct": 7.96,
+      "trades": 108,
+      "wr_pct": 56.5,
+      "pf": 2.24
+    },
+    {
+      "name": "2_2SLOTS_+DYNSIZE",
+      "final_eq": 164.24,
+      "ret_30d_pct": 64.24,
+      "max_dd_pct": 7.83,
+      "trades": 125,
+      "wr_pct": 52.0,
+      "pf": 2.25
+    },
+    {
+      "name": "3_2SLOTS_+PERSIST2H+DYNSIZE",
+      "final_eq": 165.12,
+      "ret_30d_pct": 65.12,
+      "max_dd_pct": 10.15,
+      "trades": 108,
+      "wr_pct": 56.5,
+      "pf": 2.39
+    },
+    {
+      "name": "4_2SLOTS_+DYNSIZE+MOM",
+      "final_eq": 145.96,
+      "ret_30d_pct": 45.96,
+      "max_dd_pct": 8.42,
+      "trades": 123,
+      "wr_pct": 49.6,
+      "pf": 1.91
+    },
+    {
+      "name": "5_3SLOTS_14%_+DYNSIZE",
+      "final_eq": 153.24,
+      "ret_30d_pct": 53.24,
+      "max_dd_pct": 6.83,
+      "trades": 164,
+      "wr_pct": 50.6,
+      "pf": 2.0
+    },
+    {
+      "name": "6_3SLOTS_14%_+PERSIST2H+DYNSIZE",
+      "final_eq": 153.75,
+      "ret_30d_pct": 53.75,
+      "max_dd_pct": 8.47,
+      "trades": 140,
+      "wr_pct": 52.1,
+      "pf": 2.07
+    },
+    {
+      "name": "7_2SLOTS_+DYNSIZE_30COINS",
+      "final_eq": 166.61,
+      "ret_30d_pct": 66.61,
+      "max_dd_pct": 9.06,
+      "trades": 138,
+      "wr_pct": 52.2,
+      "pf": 1.84
+    },
+    {
+      "name": "8_2SLOTS_+PERSIST2H+DYNSIZE_30COINS",
+      "final_eq": 172.72,
+      "ret_30d_pct": 72.72,
+      "max_dd_pct": 12.28,
+      "trades": 122,
+      "wr_pct": 54.1,
+      "pf": 2.07
+    }
+  ]
+}

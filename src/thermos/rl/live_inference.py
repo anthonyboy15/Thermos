@@ -370,8 +370,10 @@ class LiveQRSACv3Brain:
         )
         bear_short_activated = bool(np.any(w_bear_arr < 0.0))
 
-        # Combinación neta (evita doble comisión) + Vol-Target/DD brake unificado (vt=0.55 ganador OOS)
-        w_combo = torch.tensor([w_sb_arr + w_bear_arr], dtype=torch.float32)
+        # Combinación probabilística suave 2-regímenes (B_SOFT_PROB_2MOD: +39.65%, Sharpe 0.969, DD 12.29% OOS)
+        reg = compute_regime_probabilities_np(btc_sma120, btc_sma300, btc_adx, enable_range=False)
+        w_combo_arr = (reg.p_bull * w_sb_arr) + (reg.p_bear * w_bear_arr)
+        w_combo = torch.tensor(np.array([w_combo_arr], dtype=np.float32), dtype=torch.float32)
         cfg_vt = Block1RiskConfig(
             target_ann_vol=0.55,
             vol_scale_min=0.45,
@@ -406,8 +408,6 @@ class LiveQRSACv3Brain:
                 max_short=cfg_vt.max_short,
                 max_leverage=cfg_vt.max_leverage,
             )
-
-        reg = compute_regime_probabilities_np(btc_sma120, btc_sma300, btc_adx, enable_range=False)
 
         meta = {
             "n_seeds": len(self.actors),

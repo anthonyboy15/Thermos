@@ -1,0 +1,67 @@
+{
+  "A_BULL_ONLY": {
+    "total_return_pct": 31.05,
+    "cagr_pct": 9.83,
+    "sharpe": 0.93,
+    "max_dd_pct": 10.38,
+    "calmar": 0.947,
+    "rebalances": 338,
+    "by_year": {
+      "2024": 13.77,
+      "2025": 6.59,
+      "2026": 8.07
+    }
+  },
+  "B_SOFT_PROB_2MOD": {
+    "total_return_pct": 39.65,
+    "cagr_pct": 12.27,
+    "sharpe": 0.969,
+    "max_dd_pct": 12.29,
+    "calmar": 0.999,
+    "rebalances": 379,
+    "by_year": {
+      "2024": 11.27,
+      "2025": 6.48,
+      "2026": 17.87
+    }
+  },
+  "C_HARD_SWITCH_NO_DILUTION": {
+    "total_return_pct": 30.02,
+    "cagr_pct": 9.53,
+    "sharpe": 0.73,
+    "max_dd_pct": 12.66,
+    "calmar": 0.753,
+    "rebalances": 398,
+    "by_year": {
+      "2024": 8.25,
+      "2025": -0.51,
+      "2026": 20.72
+    }
+  },
+  "D_HARD_SWITCH_HYST_3D": {
+    "total_return_pct": 28.81,
+    "cagr_pct": 9.17,
+    "sharpe": 0.712,
+    "max_dd_pct": 13.06,
+    "calmar": 0.703,
+    "rebalances": 381,
+    "by_year": {
+      "2024": 8.25,
+      "2025": -1.15,
+      "2026": 20.37
+    }
+  },
+  "E_LIVE_NO_DILUTION_ADD": {
+    "total_return_pct": 39.57,
+    "cagr_pct": 12.25,
+    "sharpe": 0.869,
+    "max_dd_pct": 13.3,
+    "calmar": 0.922,
+    "rebalances": 432,
+    "by_year": {
+      "2024": 8.8,
+      "2025": 1.37,
+      "2026": 26.55
+    }
+  }
+}

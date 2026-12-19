@@ -104,6 +104,86 @@ def _mode_badge(mode: str) -> str:
     return '<span class="badge paper">PAPER · Ficticio</span>'
 
 
+def _safe_load_json(path: str) -> dict[str, Any]:
+    try:
+        p = Path(path)
+        if p.exists():
+            return json.loads(p.read_text(encoding="utf-8"))
+    except Exception:
+        pass
+    return {}
+
+
+def _build_dynamic_docs_card(active_id: str, active_meta: dict[str, Any], st: dict[str, Any], brain: dict[str, Any]) -> str:
+    """Genera la Ficha Técnica Dinámica leyendo parámetros y métricas reales desde registry/state/artifacts."""
+    eq = float(st.get("equity_usd", active_meta.get("initial_equity_usd", 100.0)) or 100.0)
+    init_eq = float(active_meta.get("initial_equity_usd", 100.0) or 100.0)
+    n_pos = len(st.get("open_positions") or [])
+    ts_utc = html.escape(str(st.get("ts_utc", "N/A")))
+
+    exp_ret = "N/D"
+    exp_dd = "N/D"
+    exp_extra = "N/D"
+    concept = ""
+    logic = ""
+    params = ""
+
+    if active_id == "core_rl":
+        mr = _safe_load_json("artifacts/s01_meta_router_comparison.json").get("B_SOFT_PROB_2MOD") or {}
+        if mr:
+            exp_ret = f"+{mr.get('cagr_pct', 0):.2f}%/año ({mr.get('total_return_pct', 0):+.2f}% OOS 2024–2026)"
+            exp_dd = f"{mr.get('max_dd_pct', 0):.2f}%"
+            exp_extra = f"Sharpe {mr.get('sharpe', 0):.3f} · Calmar {mr.get('calmar', 0):.3f}"
+        pb = float(brain.get("p_bull", 0.0)) * 100.0
+        pbe = float(brain.get("p_bear", 0.0)) * 100.0
+        concept = "Estrategia principal multi-régimen sobre BTC, ETH y SOL. Mezcla suavemente el especialista alcista (RL) y el bajista estructural según la probabilidad causal del mercado."
+        logic = "B_SOFT_PROB_2MOD sin RANGE: w = P(BULL)·QR-SAC_v3 + P(BEAR)·BEAR_Estructural. Escudos: FnG ≤ 15 apaga shorts, anti-squeeze por funding z-score, radar de noticias Gemini 2-tier."
+        params = f"Régimen vivo: {html.escape(str(brain.get('regime_label', 'WAIT')))} (Bull {pb:.1f}% / Bear {pbe:.1f}%) · Seeds: {brain.get('n_seeds', 5)} · LightGBM: {brain.get('lgbm_priors_active', True)} · SL catástrofe 20% / TP 80% (Swing)"
+    elif active_id == "meme_blowoff":
+        s02 = _safe_load_json("artifacts/s02_meme_backtest_30d.json")
+        res = next((r for r in (s02.get("results") or []) if r.get("mode") == "COMBINED_A_AND_B"), {})
+        if res:
+            exp_ret = f"+{res.get('total_return_pct', 0):.2f}% (30d 15m)"
+            exp_dd = f"{res.get('max_drawdown_pct', 0):.2f}%"
+            exp_extra = f"WR {res.get('win_rate_pct', 0):.1f}% · PF {res.get('profit_factor', 0):.2f}"
+        concept = "Estrategia táctica sobre altcoins/memecoins volátiles de Hyperliquid (excluye BTC/ETH/SOL) para capturar breakouts limpios y agotamientos post-pump."
+        logic = "Escanea ~235 perps (Vol ≥ $3M, OI ≥ $1M, |ret24h| ≥ 4%). Prioriza BLOWOFF_SHORT tras pump ≥ 20% con rechazo bajo VWAP4h/EMA20 y BREAKOUT_LONG con pico de volumen ≥ 2x."
+        params = f"Máx 2 slots · Sizing ~$11–$15 · SL 4.5% (L) / 5.0% (S) · TP 12% / 14% · Max hold 36h · Watchlist actual: {len(st.get('watchlist') or [])} pares"
+    elif active_id == "market_neutral_ls":
+        s03 = _safe_load_json("artifacts/s03_s04_backtest_30d.json")
+        res = next((r for r in (s03.get("results") or []) if r.get("strategy") == "S03_MARKET_NEUTRAL"), {})
+        if res:
+            exp_ret = f"{res.get('return_30d_pct', 0):+.2f}% (30d 1h)"
+            exp_dd = f"{res.get('max_dd_pct', 0):.2f}%"
+            exp_extra = f"WR {res.get('win_rate_pct', 0):.1f}% · PF {res.get('profit_factor', 0):.2f}"
+        concept = "Estrategia Long/Short Dollar-Neutral (beta ≈ 0) en laboratorio: apuesta al diferencial entre las altcoins más fuertes y las más débiles sin depender de BTC."
+        logic = "Ranking por momentum ajustado a volatilidad: (ret_24h + 0.5·ret_72h) / rvol_72h. Rebalanceo cada 24h: Long Top-2 / Short Bottom-2."
+        params = f"4 patas (2L + 2S) · Nocional ~14% c/u (mín $11) · SL 8% · TP 25% · Max hold 72h · Ranking actual: {len(st.get('watchlist') or [])} pares"
+    elif active_id == "funding_extreme":
+        s04 = _safe_load_json("artifacts/s04_focused_ablation.json")
+        res = next((r for r in (s04.get("results") or []) if r.get("name") == "2_2SLOTS_+DYNSIZE"), {})
+        if res:
+            exp_ret = f"+{res.get('ret_30d_pct', 0):.2f}% (30d 1h, ventana volátil)"
+            exp_dd = f"{res.get('max_dd_pct', 0):.2f}%"
+            exp_extra = f"WR {res.get('wr_pct', 0):.1f}% · PF {res.get('pf', 0):.2f} · {res.get('trades', 0)} trades"
+        concept = "Estrategia contrarian + carry puro (reglas homogéneas sin IA): cobra funding extremo y aprovecha cierres forzosos cuando el apalancamiento se satura."
+        logic = "Escanea ~235 perps (Vol ≥ $3M, OI ≥ $1M). Entra LONG si funding ≤ -45%/año o SHORT si ≥ +45%/año. Cierra si |funding| < 10%/año, SL, TP o 36h."
+        params = f"2 slots · DYN_SIZE: 18% × clamp(|ann|/80, 0.75, 1.35) (mín $10.80) · SL 6% · TP 12% · Max hold 36h · Anomalías activas: {len(st.get('watchlist') or [])}"
+
+    return (
+        f'<div class="card" style="margin-top:14px">'
+        f'<div class="lbl" style="margin-bottom:8px">Ficha Técnica Dinámica — {html.escape(active_meta["name"])} ({html.escape(active_id)})</div>'
+        f'<table>'
+        f'<tr><th style="width:210px">Modo / Capital / Posiciones</th><td>{_mode_badge(active_meta.get("mode", "PAPER"))} · Base ${init_eq:.2f} · Actual <b>${eq:.2f}</b> · Abiertas: {n_pos} · Última sync: {ts_utc}</td></tr>'
+        f'<tr><th>Rentabilidad esperada (ref.)</th><td><b>{html.escape(exp_ret)}</b> · MaxDD ref.: {html.escape(exp_dd)} · {html.escape(exp_extra)}</td></tr>'
+        f'<tr><th>Concepto y objetivo</th><td>{html.escape(concept)}</td></tr>'
+        f'<tr><th>Lógica interna</th><td>{html.escape(logic)}</td></tr>'
+        f'<tr><th>Parámetros activos en vivo</th><td>{html.escape(params)}</td></tr>'
+        f'</table>'
+        f'</div>'
+    )
+
+
 def render_html(
     payload: dict[str, Any],
     strategies: list[dict[str, Any]] | None = None,
@@ -223,7 +303,7 @@ def render_html(
     else:
         extra_card = (
             f'<div class="card"><div class="lbl">Gemini Free Tier</div><div class="val" style="font-size:17px">N1: {st.get("gemini_screener_calls", 0)}/120 | N2: {st.get("gemini_escalator_calls", 0)}/15</div></div>'
-            f'<div class="card"><div class="lbl">Orquestador S01 ({html.escape(str(brain.get("regime_label", "WAIT")))})</div><div class="val" style="font-size:13.5px">{html.escape(str(brain.get("shielded_weights", "N/A")))}<br/><span style="color:#94a3b8;font-size:11px">Bull {float(brain.get("p_bull",0))*100:.0f}% · Def {float(brain.get("p_range",0))*100:.0f}% · Bear {float(brain.get("p_bear",0))*100:.0f}% | FnG={brain.get("fng_value", 50)}</span></div></div>'
+            f'<div class="card"><div class="lbl">Orquestador S01 ({html.escape(str(brain.get("regime_label", "WAIT")))})</div><div class="val" style="font-size:13.5px">{html.escape(str(brain.get("shielded_weights", "N/A")))}<br/><span style="color:#94a3b8;font-size:11px">Bull {float(brain.get("p_bull",0))*100:.0f}% · Bear {float(brain.get("p_bear",0))*100:.0f}% | FnG={brain.get("fng_value", 50)}</span></div></div>'
         )
         mkt_rows = "".join(
             f"<tr><td><b>{html.escape(c)}</b></td><td>${d.get('mid', 0):,.2f}</td>"
@@ -303,6 +383,8 @@ def render_html(
       {left_bottom}
       <div class="card"><div class="lbl" style="margin-bottom:8px">Últimos Trades Cerrados</div><table><tr><th>Par</th><th>Motivo</th><th>PnL Neto</th></tr>{closed_rows}</table></div>
     </div>
+
+    {_build_dynamic_docs_card(active_strategy_id, active_meta, st, brain)}
   </main>
 </div>
 </body>

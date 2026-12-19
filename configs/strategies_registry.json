@@ -5,7 +5,7 @@
     "mode": "PAPER",
     "initial_equity_usd": 100.0,
     "data_dir": "artifacts/phase2_shadow",
-    "description": "Orquestador +26.8%/año (BULL QR-SAC v3 + BEAR Estructural, Swing sin SL estrecho) + Gemini"
+    "description": "2-Regímenes B_SOFT_PROB_2MOD (BULL QR-SAC v3 + BEAR Estructural, sin RANGE, Swing) + Gemini"
   },
   {
     "id": "meme_blowoff",
@@ -29,6 +29,6 @@
     "mode": "PAPER",
     "initial_equity_usd": 100.0,
     "data_dir": "artifacts/strategies/funding_extreme",
-    "description": "Escáner 235 perps: anomalías |funding/año| >= 45% (squeezes y carry extremo)"
+    "description": "Escáner 235 perps: 2 slots + DYN_SIZE por |funding/año| >= 45% (squeezes y carry extremo)"
   }
 ]
