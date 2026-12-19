@@ -9,11 +9,11 @@
   },
   {
     "id": "meme_blowoff",
-    "name": "S02 — Alt/Meme Blow-Off & Vol",
+    "name": "S02 — Binance Día-0 (F3_RED_DAY1)",
     "mode": "PAPER",
     "initial_equity_usd": 100.0,
     "data_dir": "artifacts/strategies/meme_blowoff",
-    "description": "Escáner 235 perps Hyperliquid: Breakout inicial + Short tras agotamiento post-pico"
+    "description": "Escáner nuevos lanzamientos USDT en Binance (data-api.binance.vision): Short en t=24h si cerró rojo, SL 35%, TP 50%, 30d"
   },
   {
     "id": "market_neutral_ls",

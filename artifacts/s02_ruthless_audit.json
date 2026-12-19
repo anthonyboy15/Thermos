@@ -1,0 +1,285 @@
+{
+  "history_check": {
+    "total_symbols": 515,
+    "less_than_720h": 0,
+    "funding_symbols": 515,
+    "missing_funding_symbols": 0
+  },
+  "check_15m_vs_1h": {
+    "15m": {
+      "n": 327,
+      "avg_net_pct": 7.72,
+      "wr_pct": 60.9,
+      "pf": 1.58
+    },
+    "1h_t24h": {
+      "n": 325,
+      "avg_net_pct": 8.15,
+      "avg_gross_pct": 8.87,
+      "avg_fund_pct": -0.62,
+      "pct_fund_neg": 36.9,
+      "wr_pct": 61.8,
+      "pf": 1.63,
+      "by_year_avg_pct": {
+        "2023": -0.18,
+        "2024": 9.19,
+        "2025": 10.44,
+        "2026": 9.1
+      }
+    }
+  },
+  "plateau_stability_RED_DAY1": {
+    "t=13h": {
+      "n": 314,
+      "avg_net_pct": 7.48,
+      "avg_gross_pct": 8.2,
+      "avg_fund_pct": -0.62,
+      "pct_fund_neg": 36.9,
+      "wr_pct": 59.2,
+      "pf": 1.55,
+      "by_year_avg_pct": {
+        "2023": -3.31,
+        "2024": 10.21,
+        "2025": 12.11,
+        "2026": -1.98
+      }
+    },
+    "t=17h": {
+      "n": 316,
+      "avg_net_pct": 8.41,
+      "avg_gross_pct": 9.13,
+      "avg_fund_pct": -0.61,
+      "pct_fund_neg": 37.3,
+      "wr_pct": 61.1,
+      "pf": 1.62,
+      "by_year_avg_pct": {
+        "2023": 2.66,
+        "2024": 10.24,
+        "2025": 10.44,
+        "2026": 4.0
+      }
+    },
+    "t=21h": {
+      "n": 311,
+      "avg_net_pct": 10.47,
+      "avg_gross_pct": 11.18,
+      "avg_fund_pct": -0.61,
+      "pct_fund_neg": 37.9,
+      "wr_pct": 64.0,
+      "pf": 1.85,
+      "by_year_avg_pct": {
+        "2023": 4.53,
+        "2024": 11.65,
+        "2025": 12.21,
+        "2026": 9.97
+      }
+    },
+    "t=24h": {
+      "n": 325,
+      "avg_net_pct": 8.15,
+      "avg_gross_pct": 8.87,
+      "avg_fund_pct": -0.62,
+      "pct_fund_neg": 36.9,
+      "wr_pct": 61.8,
+      "pf": 1.63,
+      "by_year_avg_pct": {
+        "2023": -0.18,
+        "2024": 9.19,
+        "2025": 10.44,
+        "2026": 9.1
+      }
+    },
+    "t=29h": {
+      "n": 327,
+      "avg_net_pct": 7.01,
+      "avg_gross_pct": 7.53,
+      "avg_fund_pct": -0.41,
+      "pct_fund_neg": 37.3,
+      "wr_pct": 61.5,
+      "pf": 1.53,
+      "by_year_avg_pct": {
+        "2023": 0.82,
+        "2024": 10.1,
+        "2025": 7.74,
+        "2026": 6.99
+      }
+    },
+    "t=37h": {
+      "n": 312,
+      "avg_net_pct": 8.4,
+      "avg_gross_pct": 8.97,
+      "avg_fund_pct": -0.47,
+      "pct_fund_neg": 35.9,
+      "wr_pct": 63.5,
+      "pf": 1.68,
+      "by_year_avg_pct": {
+        "2023": 2.27,
+        "2024": 7.44,
+        "2025": 11.7,
+        "2026": 6.02
+      }
+    },
+    "t=49h": {
+      "n": 322,
+      "avg_net_pct": 5.42,
+      "avg_gross_pct": 5.89,
+      "avg_fund_pct": -0.37,
+      "pct_fund_neg": 34.5,
+      "wr_pct": 58.1,
+      "pf": 1.39,
+      "by_year_avg_pct": {
+        "2023": -3.55,
+        "2024": 6.55,
+        "2025": 9.34,
+        "2026": 1.68
+      }
+    }
+  },
+  "slippage_stress_t24h": {
+    "fee_rt_0.10pct": {
+      "n": 325,
+      "avg_net_pct": 8.15,
+      "avg_gross_pct": 8.87,
+      "avg_fund_pct": -0.62,
+      "pct_fund_neg": 36.9,
+      "wr_pct": 61.8,
+      "pf": 1.63,
+      "by_year_avg_pct": {
+        "2023": -0.18,
+        "2024": 9.19,
+        "2025": 10.44,
+        "2026": 9.1
+      }
+    },
+    "fee_rt_0.30pct": {
+      "n": 325,
+      "avg_net_pct": 7.95,
+      "avg_gross_pct": 8.87,
+      "avg_fund_pct": -0.62,
+      "pct_fund_neg": 36.9,
+      "wr_pct": 61.5,
+      "pf": 1.61,
+      "by_year_avg_pct": {
+        "2023": -0.38,
+        "2024": 8.99,
+        "2025": 10.24,
+        "2026": 8.9
+      }
+    },
+    "fee_rt_0.50pct": {
+      "n": 325,
+      "avg_net_pct": 7.75,
+      "avg_gross_pct": 8.87,
+      "avg_fund_pct": -0.62,
+      "pct_fund_neg": 36.9,
+      "wr_pct": 61.5,
+      "pf": 1.59,
+      "by_year_avg_pct": {
+        "2023": -0.58,
+        "2024": 8.79,
+        "2025": 10.04,
+        "2026": 8.7
+      }
+    },
+    "fee_rt_1.00pct": {
+      "n": 325,
+      "avg_net_pct": 7.25,
+      "avg_gross_pct": 8.87,
+      "avg_fund_pct": -0.62,
+      "pct_fund_neg": 36.9,
+      "wr_pct": 61.2,
+      "pf": 1.54,
+      "by_year_avg_pct": {
+        "2023": -1.08,
+        "2024": 8.29,
+        "2025": 9.54,
+        "2026": 8.2
+      }
+    }
+  },
+  "btc_regime_filters": {
+    "NONE": {
+      "n": 325,
+      "avg_net_pct": 8.15,
+      "avg_gross_pct": 8.87,
+      "avg_fund_pct": -0.62,
+      "pct_fund_neg": 36.9,
+      "wr_pct": 61.8,
+      "pf": 1.63,
+      "by_year_avg_pct": {
+        "2023": -0.18,
+        "2024": 9.19,
+        "2025": 10.44,
+        "2026": 9.1
+      }
+    },
+    "BTC_DOWN_7D": {
+      "n": 149,
+      "avg_net_pct": 3.65,
+      "avg_gross_pct": 4.58,
+      "avg_fund_pct": -0.83,
+      "pct_fund_neg": 38.9,
+      "wr_pct": 55.0,
+      "pf": 1.24,
+      "by_year_avg_pct": {
+        "2023": 5.87,
+        "2024": 3.39,
+        "2025": 1.0,
+        "2026": 7.47
+      }
+    },
+    "BTC_NOT_PUMP_24H": {
+      "n": 307,
+      "avg_net_pct": 7.59,
+      "avg_gross_pct": 8.33,
+      "avg_fund_pct": -0.64,
+      "pct_fund_neg": 36.8,
+      "wr_pct": 60.9,
+      "pf": 1.56,
+      "by_year_avg_pct": {
+        "2023": -0.89,
+        "2024": 8.42,
+        "2025": 9.67,
+        "2026": 10.47
+      }
+    }
+  },
+  "max_consecutive_losses": 8,
+  "worst_5_trades_net_gross_fund_reason_yr": [
+    [
+      -66.5,
+      -35.0,
+      -31.4,
+      "SL",
+      2026
+    ],
+    [
+      -48.8,
+      -35.0,
+      -13.7,
+      "SL",
+      2025
+    ],
+    [
+      -46.3,
+      -35.0,
+      -11.2,
+      "SL",
+      2026
+    ],
+    [
+      -45.3,
+      -35.0,
+      -10.2,
+      "SL",
+      2025
+    ],
+    [
+      -44.6,
+      -35.0,
+      -9.5,
+      "SL",
+      2026
+    ]
+  ]
+}

@@ -1,6 +1,6 @@
-"""Punto de entrada CLI para Estrategia S02 (Alt/Meme Blow-Off) 24/7."""
+"""Entrypoint del servicio thermos-meme-shadow.service (S02: Binance Día-0 F3_RED_DAY1_ONLY)."""
 
-from thermos.execution.meme_shadow_runner import main
+from thermos.execution.s02_binance_day0_runner import main
 
 if __name__ == "__main__":
     main()

@@ -146,16 +146,21 @@ def _build_dynamic_docs_card(active_id: str, active_meta: dict[str, Any], st: di
         logic = "B_SOFT_PROB_2MOD sin RANGE: w = P(BULL)·QR-SAC_v3 + P(BEAR)·BEAR_Estructural. Escudos: FnG ≤ 15 apaga shorts, anti-squeeze por funding z-score, radar de noticias Gemini 2-tier."
         params = f"Régimen vivo: {html.escape(str(brain.get('regime_label', 'WAIT')))} (Bull {pb:.1f}% / Bear {pbe:.1f}%) · Seeds: {brain.get('n_seeds', 5)} · LightGBM: {brain.get('lgbm_priors_active', True)} · SL catástrofe 20% / TP 80% (Swing)"
     elif active_id == "meme_blowoff":
-        s02 = _safe_load_json("artifacts/s02_meme_backtest_30d.json")
-        res = next((r for r in (s02.get("results") or []) if r.get("mode") == "COMBINED_A_AND_B"), {})
+        s02 = _safe_load_json("artifacts/s02_t24h_filters_and_sizing.json")
+        res = next((r for r in (s02.get("sizing_best_filter") or []) if r.get("name") == "F3_RED_DAY1_ONLY_5pct"), {})
         if res:
-            exp_ret = f"+{res.get('total_return_pct', 0):.2f}% (30d 15m)"
-            exp_dd = f"{res.get('max_drawdown_pct', 0):.2f}%"
-            exp_extra = f"WR {res.get('win_rate_pct', 0):.1f}% · PF {res.get('profit_factor', 0):.2f}"
-        coins_line = f"Escáner dinámico en Hyperliquid (~235 perps, excl. BTC/ETH/SOL — NO usa Binance). Activas/vigiladas ahora ({len(dyn_coins)}): {', '.join(dyn_coins[:15]) or 'esperando escaneo'}"
-        concept = "Estrategia táctica sobre altcoins/memecoins volátiles de Hyperliquid (excluye BTC/ETH/SOL) para capturar breakouts limpios y agotamientos post-pump."
-        logic = "Escanea ~235 perps (Vol ≥ $3M, OI ≥ $1M, |ret24h| ≥ 4%). Prioriza BLOWOFF_SHORT tras pump ≥ 20% con rechazo bajo VWAP4h/EMA20 y BREAKOUT_LONG con pico de volumen ≥ 2x."
-        params = f"Máx 2 slots · Sizing ~$11–$15 · SL 4.5% (L) / 5.0% (S) · TP 12% / 14% · Max hold 36h · Watchlist actual: {len(wl_coins)} pares"
+            exp_ret = f"+{res.get('cagr_pct', 0):.2f}%/año (515 lanzamientos Binance 2023–2026)"
+            exp_dd = f"{res.get('max_dd_pct', 0):.2f}%"
+            exp_extra = f"WR {res.get('wr_pct', 0):.1f}% · PF {res.get('pf', 0):.2f} · Calmar {res.get('calmar', 0):.2f}"
+        n_known = int(st.get("known_symbols_count", 0) or 0)
+        n_pend = len(st.get("pending_watch") or {})
+        coins_line = (
+            f"Binance USDT (data-api.binance.vision, {n_known} pares vigilados). "
+            f"En ventana 24h: {n_pend} | Abiertas/cola ({len(dyn_coins)}): {', '.join(dyn_coins[:15]) or 'esperando próximo lanzamiento nuevo'}"
+        )
+        concept = "Arbitraje estadístico de lanzamientos Día-0 en Binance: 99.6% de las monedas caen bajo su precio inicial en 58d, pero solo se shortean las que confirman presión vendedora cerrando en rojo el Día 1."
+        logic = "F3_RED_DAY1_ONLY: detecta nuevos pares USDT vía data-api.binance.vision -> espera 24h desde primera vela 1h (P0) -> si close_24h < P0 abre SHORT Isolated 1x. Descarta monedas verdes en Día 1."
+        params = f"Máx 10 slots · 5%/trade (mín $5.00) · SL 35% · TP 50% · Max hold 30d · FUNDING_BLEED -8% (drag conservador 8h) · Evaluados: {len(st.get('evaluated_symbols') or {})}"
     elif active_id == "market_neutral_ls":
         s03 = _safe_load_json("artifacts/s03_s04_backtest_30d.json")
         res = next((r for r in (s03.get("results") or []) if r.get("strategy") == "S03_MARKET_NEUTRAL"), {})
