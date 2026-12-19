@@ -30,6 +30,7 @@ def compute_regime_probabilities_np(
     bull_dd: float = 0.0,
     range_dd: float = 0.0,
     bear_dd: float = 0.0,
+    enable_range: bool = True,
 ) -> RegimeWeights:
     """Calcula probabilidades continuas [P(Bull), P(Range), P(Bear)] 100% causales."""
     trend_score = 0.55 * (btc_dist_sma120 / 0.06) + 0.45 * (btc_dist_sma300 / 0.10)
@@ -39,7 +40,10 @@ def compute_regime_probabilities_np(
     s_bull = float(_sigmoid((trend_score - 0.15) * 1.4)) * (0.35 + 0.65 * trend_strength)
     s_bear = float(_sigmoid((-trend_score - 0.15) * 1.4)) * (0.35 + 0.65 * trend_strength)
     # Lateral sube cuando trend_strength es bajo o |trend_score| es pequeño
-    s_range = float((1.0 - 0.70 * trend_strength) * np.exp(-0.45 * (trend_score ** 2)) + 0.12)
+    if enable_range:
+        s_range = float((1.0 - 0.70 * trend_strength) * np.exp(-0.45 * (trend_score ** 2)) + 0.12)
+    else:
+        s_range = 0.0
 
     # Freno de tendencia real: solo BEAR si BTC está debajo de ambas SMA
     if not (btc_dist_sma120 < -0.02 and btc_dist_sma300 < -0.01):
@@ -47,14 +51,17 @@ def compute_regime_probabilities_np(
     # Freno de salud secundario (si una personalidad supera 6% de DD en sombra, reduce peso a 50%)
     if bull_dd > 0.06:
         s_bull *= 0.50
-    if range_dd > 0.06:
+    if enable_range and range_dd > 0.06:
         s_range *= 0.50
     if bear_dd > 0.06:
         s_bear *= 0.50
 
     tot = max(s_bull + s_range + s_bear, 1e-8)
     pb, pr, pbe = s_bull / tot, s_range / tot, s_bear / tot
-    if pb >= pr and pb >= pbe:
+    if not enable_range:
+        pr = 0.0
+        lbl = "BULL" if pb >= pbe else "BEAR"
+    elif pb >= pr and pb >= pbe:
         lbl = "BULL"
     elif pbe >= pb and pbe >= pr:
         lbl = "BEAR"

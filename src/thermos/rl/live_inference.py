@@ -343,10 +343,9 @@ class LiveQRSACv3Brain:
         w_ens = torch.stack(preds, dim=0).mean(dim=0)
         fng_val = float(b2.get("fng_value", 50.0))
 
-        # Orquestador Multi-Régimen S01 (auditado Walk-Forward 2024-2026):
+        # Orquestador 2-Regímenes S01 (RANGE eliminado por auditoría OOS 2024-2026):
         # - BULL: QR-SAC v3 (5 seeds) con Escudo de Régimen BTC (SHIELD_B)
         # - BEAR: Especialista bajista estructural (solo cuando BTC < SMA120-2% y < SMA300-1%, con anti-squeeze/capitulación)
-        # - RANGE: Defensa / Cash (mean-reversion 4h descartada tras dar -24.9% OOS)
         btc_sma120 = float(rows_sorted[0].get("btc_dist_sma120", 0.0) or 0.0)
         btc_sma300 = float(rows_sorted[0].get("btc_dist_sma300", 0.0) or 0.0)
         btc_adx = float(rows_sorted[0].get("adx_norm_14b", 0.22) or 0.22)
@@ -408,7 +407,7 @@ class LiveQRSACv3Brain:
                 max_leverage=cfg_vt.max_leverage,
             )
 
-        reg = compute_regime_probabilities_np(btc_sma120, btc_sma300, btc_adx)
+        reg = compute_regime_probabilities_np(btc_sma120, btc_sma300, btc_adx, enable_range=False)
 
         meta = {
             "n_seeds": len(self.actors),
