@@ -202,7 +202,7 @@ class Phase2ShadowRunner:
 
             maker_hit = (lo_15 <= lim_px or ask <= lim_px) if direction == 1 else (hi_15 >= lim_px or bid >= lim_px)
             sl_pct = 0.20 if self.swing_mode else 0.04
-            tp_pct = 1.00 if self.swing_mode else 0.08
+            tp_pct = 0.80 if self.swing_mode else 0.08
             max_hold_h = 720 if self.swing_mode else 48
             if maker_hit:
                 self.engine.open_position(
@@ -400,7 +400,7 @@ class Phase2ShadowRunner:
                 off_bps = select_calibrated_maker_offset_bps(is_buy=is_buy, volume_imbalance=vol_imb_15, l2_obi=snap[coin]["obi"])
                 lim_px = round_price_sigfigs(mid * (1.0 - off_bps / 10_000.0) if is_buy else mid * (1.0 + off_bps / 10_000.0))
                 sl_pct = 0.20 if self.swing_mode else 0.04
-                tp_pct = 1.00 if self.swing_mode else 0.08
+                tp_pct = 0.80 if self.swing_mode else 0.08
                 max_hold_h = 720 if self.swing_mode else 48
                 sl_px = round_price_sigfigs(lim_px * ((1.0 - sl_pct) if is_buy else (1.0 + sl_pct)))
                 tp_px = round_price_sigfigs(lim_px * ((1.0 + tp_pct) if is_buy else (1.0 - tp_pct)))

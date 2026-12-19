@@ -155,3 +155,14 @@ def test_state_persistence_and_realistic_15m_limit_fills(tmp_path: Path) -> None
     r3 = Phase2ShadowRunner(out_dir=tmp_path, initial_equity_usd=50.0, dry_run_llm=True, use_live_brain=False, realistic_limit_fills=True)
     assert "BTC" in r3.engine.positions
     assert r3.engine.positions["BTC"].entry_price == lim_px
+
+
+def test_swing_mode_short_does_not_produce_zero_tp_price(tmp_path: Path) -> None:
+    snap = {
+        "BTC": {"bid": 80000.0, "ask": 80010.0, "mid": 80005.0, "obi": -0.1, "funding_1h": 0.0, "open_interest": 100.0},
+        "ETH": {"bid": 2500.0, "ask": 2501.0, "mid": 2500.5, "obi": -0.1, "funding_1h": 0.0, "open_interest": 100.0},
+        "SOL": {"bid": 150.0, "ask": 150.1, "mid": 150.05, "obi": -0.1, "funding_1h": 0.0, "open_interest": 100.0},
+    }
+    r = Phase2ShadowRunner(out_dir=tmp_path, initial_equity_usd=100.0, dry_run_llm=True, use_live_brain=False, swing_mode=True)
+    rec = r.run_cycle(hl_snap=snap, hl_whales={}, news_clusters=[], polymarket=[], strategic_weights=torch.tensor([[0.0, -0.50, 0.0]]), now_ts_ms=1797504000000)
+    assert "ETH" in rec["pending_limit_orders"]
