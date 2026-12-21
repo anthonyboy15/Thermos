@@ -68,16 +68,19 @@ class FundingExtremeShadowRunner:
         out_dir: Path = Path("artifacts/strategies/funding_extreme"),
         initial_equity_usd: float = 100.0,
         max_open_positions: int = 2,
+        sl_cooldown_hours: float = 12.0,
     ) -> None:
         self.out_dir = out_dir
         self.out_dir.mkdir(parents=True, exist_ok=True)
         self.ledger_path = self.out_dir / "shadow_ledger.jsonl"
         self.state_path = self.out_dir / "state.json"
         self.max_open_positions = int(max_open_positions)
+        self.sl_cooldown_hours = float(sl_cooldown_hours)
 
         self.engine = ShadowPaperEngine(equity_usd=initial_equity_usd, taker_fee_bps=4.5, maker_fee_bps=1.5)
         self.last_funding_hour: int | None = None
         self.total_trades_closed: int = 0
+        self.sl_cooldown_until_ms: dict[str, int] = {}
         self._restore_state()
 
     def _restore_state(self) -> None:
@@ -89,6 +92,9 @@ class FundingExtremeShadowRunner:
             return
         self.engine.equity_usd = float(st.get("equity_usd", self.engine.equity_usd))
         self.total_trades_closed = int(st.get("total_trades_closed", 0))
+        self.sl_cooldown_until_ms = {
+            str(k): int(v) for k, v in (st.get("sl_cooldown_until_ms") or {}).items()
+        }
         for coin, d in (st.get("open_positions_detail") or {}).items():
             direction = 1 if str(d.get("direction", "LONG")).upper() == "LONG" else -1
             self.engine.positions[coin] = ShadowPosition(
@@ -148,6 +154,11 @@ class FundingExtremeShadowRunner:
             if hit_sl or hit_tp or expired or anomaly_gone:
                 reason = "STOP_LOSS" if hit_sl else ("TAKE_PROFIT" if hit_tp else ("ANOMALY_NORMALIZED" if anomaly_gone else "MAX_HOLD_36H"))
                 closed_events.append(self.engine.close_position(coin, mid, ts_ms, reason, is_maker=(hit_tp and not hit_sl)))
+                if reason == "STOP_LOSS" and self.sl_cooldown_hours > 0.0:
+                    self.sl_cooldown_until_ms[coin] = ts_ms + int(self.sl_cooldown_hours * 3_600_000)
+
+        # Limpiar cooldowns expirados
+        self.sl_cooldown_until_ms = {k: v for k, v in self.sl_cooldown_until_ms.items() if v > ts_ms}
 
         # 3. Buscar nuevas anomalías extremas (2_2SLOTS_+DYNSIZE: +64.24%, DD 7.83%, PF 2.25)
         anomalies = scan_extreme_funding_anomalies(meta_raw)
@@ -157,7 +168,7 @@ class FundingExtremeShadowRunner:
                 if slots <= 0:
                     break
                 coin = a["coin"]
-                if coin in self.engine.positions:
+                if coin in self.engine.positions or self.sl_cooldown_until_ms.get(coin, 0) > ts_ms:
                     continue
                 px = a["mark_px"]
                 if px <= 0:
@@ -193,6 +204,7 @@ class FundingExtremeShadowRunner:
             "equity_usd": round(self.engine.equity_usd, 4),
             "peak_equity_usd": round(max(self.engine.equity_usd, 100.0), 4),
             "total_trades_closed": self.total_trades_closed,
+            "sl_cooldown_until_ms": self.sl_cooldown_until_ms,
             "open_positions": list(self.engine.positions.keys()),
             "open_positions_detail": open_pos_detail,
             "closed_this_tick": closed_events,
